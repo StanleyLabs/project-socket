@@ -19,7 +19,7 @@ todos:
     status: completed
   - id: t06-protocol-decode
     content: "Task 6: Safe message decoding"
-    status: pending
+    status: completed
   - id: t07-protocol-schema
     content: "Task 7: Shared protocol files for Python"
     status: pending
@@ -283,7 +283,7 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Test:** every message round-trips; missing fields, wrong types, unknown `t`, unknown result codes, a `label` over 120 characters and out-of-range face values are rejected; negative `target` positions are accepted.
 - **Depends on:** 4
 
-### 6. Safe decoding
+### 6. Safe decoding (done)
 - **Goal:** one decoder per direction that takes raw text and returns a message or a safe error, and never throws. An error says when the message was meant as a `stop` or `user_stop`, even if the text is damaged.
 - **Files:** `packages/protocol/src/decode.ts`, `packages/protocol/src/index.ts`, `packages/protocol/test/decode.test.ts`
 - **Test:** bad JSON, wrong shape and oversized input each return an error with no raw content; a `user_stop` with a bad `source` and a cut-off `stop` are both recognised as stops; very deeply nested input returns a safe error and never crashes.

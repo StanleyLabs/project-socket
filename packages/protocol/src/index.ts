@@ -1,4 +1,12 @@
 export {
+  MAX_MESSAGE_BYTES,
+  MAX_MESSAGE_DEPTH,
+  decodeBodyToBrain,
+  decodeBrainToBody,
+  type DecodeError,
+  type DecodeResult,
+} from './decode.ts';
+export {
   PROTOCOL_VERSION,
   BodyToBrainSchema,
   BrainToBodySchema,
