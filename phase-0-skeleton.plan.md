@@ -16,7 +16,7 @@ todos:
     status: pending
   - id: t05-protocol-messages
     content: "Task 5: Protocol message schemas"
-    status: pending
+    status: completed
   - id: t06-protocol-decode
     content: "Task 6: Safe message decoding"
     status: pending
@@ -277,7 +277,7 @@ Skip whatever is already done.
 
 These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026. Windows, Linux ARM64 and macOS are still unproven.
 
-### 5. Protocol messages
+### 5. Protocol messages (done)
 - **Goal:** Zod schemas and inferred types for every message in PLAN.md, including `ping`, `pong`, `welcome` and `progress`.
 - **Files:** `packages/protocol/package.json`, `packages/protocol/src/messages.ts`, `packages/protocol/src/index.ts`, `packages/protocol/test/messages.test.ts`
 - **Test:** every message round-trips; missing fields, wrong types, unknown `t`, unknown result codes, a `label` over 120 characters and out-of-range face values are rejected; negative `target` positions are accepted.
@@ -286,11 +286,11 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 ### 6. Safe decoding
 - **Goal:** one decoder per direction that takes raw text and returns a message or a safe error, and never throws. An error says when the message was meant as a `stop` or `user_stop`, even if the text is damaged.
 - **Files:** `packages/protocol/src/decode.ts`, `packages/protocol/src/index.ts`, `packages/protocol/test/decode.test.ts`
-- **Test:** bad JSON, wrong shape and oversized input each return an error with no raw content; a `user_stop` with a bad `source` and a cut-off `stop` are both recognised as stops.
+- **Test:** bad JSON, wrong shape and oversized input each return an error with no raw content; a `user_stop` with a bad `source` and a cut-off `stop` are both recognised as stops; very deeply nested input returns a safe error and never crashes.
 - **Depends on:** 5
 
 ### 7. Shared protocol files
-- **Goal:** export JSON Schema files with `z.toJSONSchema()`, and commit them beside a set of valid and invalid example messages. The Python voice service and robot code will test against the same files later. No Python in this phase.
+- **Goal:** export JSON Schema files with `z.toJSONSchema()`, and commit them beside a set of valid and invalid example messages. The Python voice service and robot code will test against the same files later. No Python in this phase. Use the default export, because `io: "input"` loses the contents of `properties` in `JsonSchema`. List the rules JSON Schema cannot express or the export leaves out, so the Python side checks them itself: names in `required` exist in `properties`, `enum` values fit their length limits, a minimum is not above its maximum, unique capability names, `JsonSchema` depth, and the ban on `__proto__` properties.
 - **Files:** `packages/protocol/scripts/export-schema.ts`, `packages/protocol/schema/protocol.schema.json`, `packages/protocol/schema/examples.json`, `packages/protocol/test/schema.test.ts`, `packages/protocol/package.json`
 - **Test:** fails if the committed schema no longer matches the Zod source, or if any example gives the wrong answer.
 - **Depends on:** 6

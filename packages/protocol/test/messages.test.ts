@@ -209,6 +209,88 @@ describe('brain to body rules', () => {
   });
 });
 
+describe('limits', () => {
+  type Field = [name: string, schema: z.ZodType, build: (value: unknown) => unknown];
+  const up = (name: string, build: (value: unknown) => unknown): Field => [name, BodyToBrainSchema, build];
+  const down = (name: string, build: (value: unknown) => unknown): Field => [name, BrainToBodySchema, build];
+  const withCapability = (change: Message) => ({ ...hello, capabilities: [{ ...capability, ...change }] });
+  const withTarget = (change: Message) => ({ ...progress, target: { ...target, ...change } });
+
+  function check(schema: z.ZodType, build: (value: unknown) => unknown, good: unknown[], bad: unknown[]) {
+    for (const value of good) expect(accepts(schema, build(value)), `accepts ${String(value)}`).toBe(true);
+    for (const value of bad) expect(accepts(schema, build(value)), `rejects ${String(value)}`).toBe(false);
+  }
+
+  it.each<Field>([
+    up('observe.at', (at) => ({ ...observe, at })),
+    down('pong.brainTime', (brainTime) => ({ ...pong, brainTime })),
+    down('act.expiresAt', (expiresAt) => ({ ...act, expiresAt })),
+  ])('%s is whole milliseconds', (_name, schema, build) => {
+    check(schema, build, [0, 1_800_000_000_000], [1.5, 1_800_000_000_000.5]);
+  });
+
+  it.each<Field>([
+    up('ping.id', (id) => ({ ...ping, id })),
+    down('pong.id', (id) => ({ ...pong, id })),
+  ])('%s is a whole number of 0 or more', (_name, schema, build) => {
+    check(schema, build, [0, 1], [-1, 0.5]);
+  });
+
+  it('brainNumber is a whole number of 1 or more', () => {
+    check(BrainToBodySchema, (brainNumber) => ({ ...welcome, brainNumber }), [1, 2], [0, -1, 1.5]);
+  });
+
+  it('protocolVersion is any whole number', () => {
+    check(BodyToBrainSchema, (protocolVersion) => ({ ...hello, protocolVersion }), [-1, 0, 1, 99], [1.5]);
+  });
+
+  it.each(['x', 'y'])('target.%s may be negative', (key) => {
+    check(BodyToBrainSchema, (v) => withTarget({ [key]: v }), [-500, 0, 500], []);
+  });
+
+  it.each(['w', 'h'])('target.%s must be greater than 0', (key) => {
+    check(BodyToBrainSchema, (v) => withTarget({ [key]: v }), [1, 500], [0, -1]);
+  });
+
+  it.each<Field>([
+    up('bodyId', (bodyId) => ({ ...hello, bodyId })),
+    up('sensor', (sensor) => ({ ...observe, sensor })),
+    up('progress.actionId', (actionId) => ({ ...progress, actionId })),
+    up('successful result.actionId', (actionId) => ({ ...success, actionId })),
+    up('failed result.actionId', (actionId) => ({ ...failure, actionId })),
+    down('act.actionId', (actionId) => ({ ...act, actionId })),
+    down('approvalId', (approvalId) => ({ ...act, approvalId })),
+  ])('%s is 1 to 128 characters', (_name, schema, build) => {
+    check(schema, build, ['a', 'a'.repeat(128)], ['', 'a'.repeat(129)]);
+  });
+
+  it.each<Field>([
+    up('Capability.name', (name) => withCapability({ name })),
+    down('act.capability', (name) => ({ ...act, capability: name })),
+  ])('%s is 1 to 64 characters', (_name, schema, build) => {
+    check(schema, build, ['a', 'a'.repeat(64)], ['', 'a'.repeat(65)]);
+  });
+
+  it.each<Field>([
+    up('successful result.detail', (detail) => ({ ...success, detail })),
+    up('failed result.detail', (detail) => ({ ...failure, detail })),
+    up('Capability.description', (description) => withCapability({ description })),
+    up('JsonSchema description', (description) => withCapability({ params: { ...noParams, description } })),
+    down('stop.reason', (reason) => ({ ...stop, reason })),
+  ])('%s is at most 500 characters', (_name, schema, build) => {
+    check(schema, build, ['', 'a'.repeat(500)], ['a'.repeat(501)]);
+  });
+
+  it('capability names are unique within one hello', () => {
+    check(
+      BodyToBrainSchema,
+      (capabilities) => ({ ...hello, capabilities }),
+      [[], [capability, { ...capability, name: 'sim.wait' }]],
+      [[capability, { ...capability, risk: 'ask' }]],
+    );
+  });
+});
+
 describe('JsonSchema', () => {
   const object = (properties: Message, required?: string[]) => ({
     type: 'object',
@@ -289,9 +371,43 @@ describe('JsonSchema', () => {
     ['a negative length', one({ type: 'string', minLength: -1 })],
     ['a fractional item count', one({ type: 'array', items: { type: 'string' }, maxItems: 1.5 })],
     ['a bad keyword deep inside', one({ type: 'array', items: one({ type: 'string', format: 'email' }) })],
+    ['minLength above maxLength', one({ type: 'string', minLength: 3, maxLength: 2 })],
+    ['minimum above maximum on a number', one({ type: 'number', minimum: 1, maximum: 0.5 })],
+    ['minimum above maximum on an integer', one({ type: 'integer', minimum: 2, maximum: 1 })],
+    ['minItems above maxItems', one({ type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 1 })],
     ['a property named __proto__', JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}},"additionalProperties":false}')],
   ])('rejects %s', (_name, params) => {
     expect(ok(params)).toBe(false);
+  });
+
+  it.each<[string, unknown]>([
+    ['string', { type: 'string', minLength: 2, maxLength: 2 }],
+    ['number', { type: 'number', minimum: 2, maximum: 2 }],
+    ['array', { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 }],
+  ])('accepts equal minimum and maximum on %s', (_name, schema) => {
+    expect(ok(one(schema))).toBe(true);
+  });
+
+  // The top-level object is level 1.
+  function nested(levels: number, wrap: (inner: unknown) => unknown): unknown {
+    let schema: unknown = { type: 'string' };
+    for (let i = 2; i < levels; i++) schema = wrap(schema);
+    return one(schema);
+  }
+
+  it.each<[string, (inner: unknown) => unknown]>([
+    ['objects', one],
+    ['arrays', (items) => ({ type: 'array', items })],
+  ])('allows 8 levels of %s and no more', (_name, wrap) => {
+    expect(ok(nested(8, wrap))).toBe(true);
+    expect(ok(nested(9, wrap))).toBe(false);
+    expect(ok(nested(20_000, wrap))).toBe(false);
+  });
+
+  it('rejects a schema that contains itself', () => {
+    const loop: Message = { type: 'array' };
+    loop.items = loop;
+    expect(ok(one(loop))).toBe(false);
   });
 });
 

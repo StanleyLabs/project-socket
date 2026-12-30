@@ -207,7 +207,7 @@ Three rules keep this safe on a robot later: every action expires, every action 
 
 `progress` only feeds the live view. It is optional, may be dropped when it arrives too fast, and never decides whether an action succeeded. `target` is the control’s box on screen, when the body knows it.
 
-**Versions.** `protocolVersion` starts at 1 and goes up with every change to these messages. If it does not match, the brain logs it and closes the connection with a clear reason. `code` is used only when `ok` is false.
+**Versions.** `protocolVersion` starts at 1 and goes up with every change to these messages. If it does not match, the brain logs it and closes the connection with a clear reason. `code` is used only when `ok` is false, and is optional there.
 
 **Unknown fields.** A message with a field not defined here is rejected, at every level of nesting. Only the contents of `observe.data` and `act.args` are open, and both fields must be present. A damaged `stop` or `user_stop` still counts as a stop.
 
@@ -219,7 +219,14 @@ Three rules keep this safe on a robot later: every action expires, every action 
 - `boolean`: no keywords of its own.
 - `array`: `items` (required), `minItems`, `maxItems`.
 
-Every type may also have a `description`. Any other keyword, such as `$ref`, `pattern`, `anyOf` or a misspelling, is an error. Lengths and counts are whole numbers of 0 or more. An `enum` needs at least one value. Because Zod’s import would not enforce them otherwise, each `enum` value must fit any length limits beside it, and no property may be named `__proto__`.
+Every type may also have a `description`. Any other keyword, such as `$ref`, `pattern`, `anyOf` or a misspelling, is an error. Lengths and counts are whole numbers of 0 or more. An `enum` needs at least one value. Because Zod’s import would not enforce them otherwise, each `enum` value must fit any length limits beside it, and no property may be named `__proto__`. A schema is at most 8 levels deep, counting the top level as 1, and a minimum can never be above its maximum.
+
+**Limits**
+
+- Every time (`expiresAt`, `brainTime`, `observe.at`) is whole milliseconds since the Unix epoch, on the brain’s clock. The body converts `observe.at` before sending.
+- `ping` and `pong` ids are whole numbers of 0 or more. `brainNumber` is a whole number of 1 or more. `protocolVersion` is any whole number, so a mismatch can still be reported.
+- `bodyId`, `actionId`, `approvalId` and `sensor` are 1 to 128 characters. Capability names are 1 to 64 and unique within one `hello`.
+- `detail`, `reason` and every `description` are at most 500 characters. Bodies shorten long text before sending, and the brain does the same for `reason`.
 
 **`progress` rules**
 
@@ -228,7 +235,7 @@ Every type may also have a `description`. Any other keyword, such as `$ref`, `pa
 - It never extends an action’s expiry. The action’s outcome closes its line, so a dropped “done” cannot leave a line stuck.
 - It is ignored if the action belongs to another body or has already finished.
 - `label` is at most 120 characters and is untrusted text. It names the control or step, never the text being typed.
-- `target` uses physical screen pixels across all monitors, measured from the top-left of the main one, so values can be negative.
+- `target` uses physical screen pixels across all monitors, measured from the top-left of the main one, so `x` and `y` can be negative. `w` and `h` must be greater than 0.
 
 **Brain number.** `welcome` is the brain’s first reply to `hello`. If its `brainNumber` is lower than the highest one the body has accepted, the body disconnects. Each body remembers that highest number itself.
 
