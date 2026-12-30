@@ -22,7 +22,8 @@ docs/PLAN.md needs, before planning the rest.
 - packages/protocol is the only contract between brain and bodies.
   Changing it needs my approval.
 - The brain never imports code from a body.
-- The brain must run on Windows x64 and Linux ARM64. No OS-specific code in it.
+- The brain must run on Windows x64, Linux ARM64 and macOS. No OS-specific
+  code in it.
 - All persistent brain state lives under DATA_DIR. Never commit it. A body
   stores only its pairing, the highest brain number it has accepted, and a
   short record of work now running. That record is only for cleanup after a

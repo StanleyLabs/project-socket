@@ -12,7 +12,7 @@ todos:
     content: "Task 3: License and CI"
     status: pending
   - id: t04-platform-checks
-    content: "Task 4: Test first - Cedar, SQLite lock and Zod on both platforms"
+    content: "Task 4: Test first - Cedar, SQLite lock and Zod on all three platforms"
     status: pending
   - id: t05-protocol-messages
     content: "Task 5: Protocol message schemas"
@@ -260,22 +260,22 @@ Skip whatever is already done.
 - **Depends on:** 1
 
 ### 3. License and CI
-- **Goal:** add the Apache 2.0 license, since the repo is already public without one. Run typecheck, lint and tests on GitHub for Windows x64 and Linux ARM64.
+- **Goal:** add the Apache 2.0 license, since the repo is already public without one. Run typecheck, lint and tests on GitHub for Windows x64, Linux ARM64 and macOS.
 - **Files:** `LICENSE`, `.github/workflows/ci.yml`
-- **Test:** both jobs pass on GitHub. This needs a push, so ask first.
+- **Test:** all three jobs pass on GitHub. This needs a push, so ask first.
 - **Depends on:** 2
 
 ### 4. Test first: platform checks
-- **Goal:** prove the riskiest pieces on both platforms before building on them. Keep the checks, so an upgrade that breaks one is caught.
+- **Goal:** prove the riskiest pieces on Windows x64, Linux ARM64 and macOS before building on them. Keep the checks, so an upgrade that breaks one is caught.
 - **Files:** `checks/platform/package.json`, `checks/platform/platform.test.ts`, `checks/platform/hold-lock.mjs`, `pnpm-workspace.yaml`, `eslint.config.js`
 - **Test:**
   - Cedar loads, allows, denies by default, and reports a broken policy instead of allowing
   - a second process cannot open a locked SQLite file, fails at once, and can open it after the first process is killed
   - `z.fromJSONSchema()` accepts good arguments and rejects wrong types, missing fields and extra fields
   - from now on, `pnpm test` fails if it finds no tests
-- **Depends on:** 3. If either platform fails, stop and update PLAN.md first.
+- **Depends on:** 3. If any platform fails, stop and update PLAN.md first.
 
-These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026. Windows and ARM64 are still unproven.
+These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026. Windows, Linux ARM64 and macOS are still unproven.
 
 ### 5. Protocol messages
 - **Goal:** Zod schemas and inferred types for every message in PLAN.md, including `ping`, `pong`, `welcome` and `progress`.
@@ -469,4 +469,4 @@ Defaults to use unless told otherwise. The first six are new.
 12. **Pairing:** none in Phase 0. It relies on 127.0.0.1 and refusing browser origins. Phase 1 must add pairing before the phone connects.
 13. **The log stores full arguments** inside `DATA_DIR`. Decide on redaction before Phase 2 handles real screen content.
 14. **Argument checks** use `z.fromJSONSchema()`, kept in `args.ts` alone. The alternative is a validator such as Ajv.
-15. **Linux ARM64** is tested on GitHub Actions, using only GitHub's own checkout and Node setup actions, pinned to exact commits.
+15. **Linux ARM64 and macOS** are tested on GitHub Actions, using only GitHub's own checkout and Node setup actions, pinned to exact commits.
