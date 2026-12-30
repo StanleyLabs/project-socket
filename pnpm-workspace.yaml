@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+  - apps/*
+  - bodies/*
+
+saveExact: true
+engineStrict: true
