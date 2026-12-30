@@ -209,6 +209,18 @@ Three rules keep this safe on a robot later: every action expires, every action 
 
 **Versions.** `protocolVersion` starts at 1 and goes up with every change to these messages. If it does not match, the brain logs it and closes the connection with a clear reason. `code` is used only when `ok` is false.
 
+**Unknown fields.** A message with a field not defined here is rejected, at every level of nesting. Only the contents of `observe.data` and `act.args` are open, and both fields must be present. A damaged `stop` or `user_stop` still counts as a stop.
+
+**`JsonSchema`** is a strict subset of JSON Schema. The top level is always an object, and a capability with no arguments has empty `properties`.
+
+- `object`: `properties` (required), `required`, and `additionalProperties`, which must be present and `false`. Every name in `required` must exist in `properties`.
+- `string`: `minLength`, `maxLength`, `enum`.
+- `number` and `integer`: `minimum`, `maximum`.
+- `boolean`: no keywords of its own.
+- `array`: `items` (required), `minItems`, `maxItems`.
+
+Every type may also have a `description`. Any other keyword, such as `$ref`, `pattern`, `anyOf` or a misspelling, is an error. Lengths and counts are whole numbers of 0 or more. An `enum` needs at least one value. Because Zod’s import would not enforce them otherwise, each `enum` value must fit any length limits beside it, and no property may be named `__proto__`.
+
 **`progress` rules**
 
 - Each action has one line in the view. A newer `progress` for the same action replaces the older one.
