@@ -22,7 +22,7 @@ todos:
     status: completed
   - id: t07-protocol-schema
     content: "Task 7: Shared protocol files for Python"
-    status: pending
+    status: completed
   - id: t08-data-folder
     content: "Task 8: Config, data folder lock and brain number"
     status: pending
@@ -289,7 +289,7 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Test:** bad JSON, wrong shape and oversized input each return an error with no raw content; a `user_stop` with a bad `source` and a cut-off `stop` are both recognised as stops; very deeply nested input returns a safe error and never crashes.
 - **Depends on:** 5
 
-### 7. Shared protocol files
+### 7. Shared protocol files (done)
 - **Goal:** export JSON Schema files with `z.toJSONSchema()`, and commit them beside a set of valid and invalid example messages. The Python voice service and robot code will test against the same files later. No Python in this phase. Use the default export, because `io: "input"` loses the contents of `properties` in `JsonSchema`. List the rules JSON Schema cannot express or the export leaves out, so the Python side checks them itself: names in `required` exist in `properties`, `enum` values fit their length limits, a minimum is not above its maximum, unique capability names, `JsonSchema` depth, and the ban on `__proto__` properties.
 - **Files:** `packages/protocol/scripts/export-schema.ts`, `packages/protocol/schema/protocol.schema.json`, `packages/protocol/schema/examples.json`, `packages/protocol/test/schema.test.ts`, `packages/protocol/package.json`
 - **Test:** fails if the committed schema no longer matches the Zod source, or if any example gives the wrong answer.

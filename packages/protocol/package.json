@@ -2,6 +2,9 @@
   "name": "protocol",
   "private": true,
   "type": "module",
+  "scripts": {
+    "export-schema": "node scripts/export-schema.ts"
+  },
   "exports": {
     ".": "./src/index.ts"
   },
