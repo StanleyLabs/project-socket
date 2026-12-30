@@ -84,7 +84,7 @@ Four rules make the move possible:
 Use proven open-source projects for the hard parts, and write only what makes him Socket. Bugs tend to collect where projects meet, so five rules control those joins.
 
 1. **One project per job.** No overlapping frameworks.
-2. **A small wrapper around each**, so it can be swapped without touching the brain. XState is the one exception: it is used directly, but only in files ending `.machine.ts`.
+2. **A small wrapper around each**, so it can be swapped without touching the brain. XState is the one exception: it is used directly, but only in files ending `.machine.ts` and their `.machine.test.ts` tests.
 3. **Exact versions pinned.** Upgrade only when the tests pass.
 4. **Every action goes through one permission check**, whichever tool performs it.
 5. **Write only what makes him Socket:** body protocol, face, personality, memory rules, approval screen.
@@ -257,7 +257,7 @@ An action moves through `requested`, `ready`, `sent` and, during a stop, `stoppi
 2. A body stops itself first when you press stop on it, then tells the brain. Even a malformed `stop` or `user_stop` counts as a stop.
 3. A body gets new actions again only once every open action on it has a confirmed result.
 4. If that takes longer than 500 milliseconds, the body is held: it gets no new actions until it reconnects.
-5. A body must end its old work, including anything left from before a crash, before it says `hello` again.
+5. A body must end its old work, including anything left from before a crash, before it says `hello` again. To do that it may keep a short record of work now running: action IDs and what is needed to end the work, never memories, screenshots or typed text. It deletes the record once the work has ended.
 6. If a result is overdue, the brain stops that one body under the same rules, because the action may still be running.
 7. A failed log write blocks new actions, but never blocks or delays a stop.
 

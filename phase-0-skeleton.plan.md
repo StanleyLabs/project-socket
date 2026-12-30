@@ -4,7 +4,7 @@ overview: Build the repo skeleton, body protocol, brain server, action log, even
 todos:
   - id: t01-docs
     content: "Task 1: Bring AGENTS.md in line with docs/PLAN.md"
-    status: pending
+    status: completed
   - id: t02-workspace
     content: "Task 2: Update tools, then workspace, typecheck, lint and test commands"
     status: pending
@@ -242,9 +242,9 @@ Skip whatever is already done.
 
 `pnpm-lock.yaml` changes with any install and is not counted. Each `package.json` declares its approved dependencies when it is created. From task 2 on, every task ends with typecheck, lint and tests passing, then a commit.
 
-### 1. AGENTS.md
+### 1. AGENTS.md (done)
 - **Goal:** compare AGENTS.md with PLAN.md and add only what is missing: the state machine and event bus rules above, the XState exception beside the single-adapter rule, runs, the stop rules, the brain number, and that log writes never block a stop.
-- **Files:** `AGENTS.md`
+- **Files:** `AGENTS.md`, `docs/PLAN.md`
 - **Test:** none, docs only. Show the diff.
 - **Depends on:** nothing
 
@@ -388,9 +388,9 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Depends on:** 6
 
 ### 22. Sim executor
-- **Goal:** run the machine's effects with no network. Capabilities: `sim.echo` (safe), `sim.wait` (safe, reports progress), `sim.send` (ask), `sim.unlisted` (no rule). It records running work in its own state folder, so it can clear leftovers after a crash.
+- **Goal:** run the machine's effects with no network. Capabilities: `sim.echo` (safe), `sim.wait` (safe, reports progress), `sim.send` (ask), `sim.unlisted` (no rule). It records running work in its own state folder, so it can clear leftovers after a crash. The record holds only action IDs and what is needed to end the work, and is deleted once the work has ended.
 - **Files:** `bodies/sim/src/capabilities.ts`, `bodies/sim/src/executor.ts`, `bodies/sim/test/executor.test.ts`
-- **Test:** expired on arrival, while queued and while running; no `stopped` result until the work has ended; the same `actionId` twice; leftovers cleared on start.
+- **Test:** expired on arrival, while queued and while running; no `stopped` result until the work has ended; the same `actionId` twice; leftovers cleared on start; the record never contains action arguments and is gone once the work has ended.
 - **Depends on:** 21
 
 ### 23. Sim clock and brain number

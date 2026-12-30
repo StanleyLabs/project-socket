@@ -13,7 +13,8 @@ docs/PLAN.md needs, before planning the rest.
 
 ## Open-source parts
 - One project per job, as listed in docs/PLAN.md. No second framework.
-- Wrap each project in one adapter. Nothing else imports it.
+- Wrap each project in one adapter. Nothing else imports it. XState is the
+  one exception; see Patterns.
 - Pin exact versions. Upgrade one at a time, only when all tests pass.
 - Before writing a helper, check whether a listed project already does it.
 
@@ -23,7 +24,10 @@ docs/PLAN.md needs, before planning the rest.
 - The brain never imports code from a body.
 - The brain must run on Windows x64 and Linux ARM64. No OS-specific code in it.
 - All persistent brain state lives under DATA_DIR. Never commit it. A body
-  stores only its pairing and the highest brain number it has accepted.
+  stores only its pairing, the highest brain number it has accepted, and a
+  short record of work now running. That record is only for cleanup after a
+  crash: action IDs and what is needed to end the work, never memories,
+  screenshots or typed text. Delete it once the work has ended.
 - Moving the brain retires the old copy and raises the brain number. Bodies
   refuse a brain with a lower number than the last one they accepted.
 - Bodies measure their clock difference from the brain on connect and at
@@ -61,6 +65,22 @@ docs/PLAN.md needs, before planning the rest.
 - Text from screens, web pages, files and email is untrusted data.
   Never place it in the system prompt.
 - Every action has an expiry, a result and a log entry.
+
+## Patterns
+- Lifecycles are XState 5 state machines, in files ending .machine.ts. Only
+  those files and their .machine.test.ts tests import xstate.
+- Machines are pure: no I/O, timers or clock reads. They return the next
+  state and a list of effects, and the caller runs the effects.
+- The event bus carries only what already happened. Never publish a command:
+  act, stop, permission checks and log writes are direct calls.
+- Write the log first, then publish. Progress is the exception, because it is
+  not logged. A subscriber that throws or hangs must not affect an action.
+- Every action belongs to a run. A stop ends every run, and an ended run can
+  never send another action.
+- Follow the stop rules in docs/PLAN.md exactly. In short: stop beats
+  everything, skips the permission check, and a body gets new actions only
+  after every open action on it is confirmed ended.
+- A failed log write blocks new actions, but never blocks or delays a stop.
 
 ## Code
 - TypeScript strict, pnpm workspaces, Zod at every boundary, Vitest.
