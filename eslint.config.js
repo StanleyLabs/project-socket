@@ -12,6 +12,10 @@ const isMachine = (file) => file.endsWith('.machine.ts');
 const isMachineTest = (file) => file.endsWith('.machine.test.ts');
 const onlyIn = (...allowed) => (file) => allowed.includes(file);
 
+// The platform checks exercise these libraries directly.
+const platformTest = 'checks/platform/platform.test.ts';
+const lockHolder = 'checks/platform/hold-lock.mjs';
+
 // Each module may be imported only by the files its rule allows.
 const moduleRules = [
   {
@@ -21,12 +25,12 @@ const moduleRules = [
   },
   {
     modules: ['@cedar-policy/cedar-wasm'],
-    allows: onlyIn('apps/brain/src/policy/cedar.ts'),
+    allows: onlyIn('apps/brain/src/policy/cedar.ts', platformTest),
     where: 'apps/brain/src/policy/cedar.ts',
   },
   {
     modules: ['node:sqlite'],
-    allows: onlyIn('apps/brain/src/data-folder.ts', 'apps/brain/src/log/action-log.ts'),
+    allows: onlyIn('apps/brain/src/data-folder.ts', 'apps/brain/src/log/action-log.ts', lockHolder),
     where: 'apps/brain/src/data-folder.ts and apps/brain/src/log/action-log.ts',
   },
   {

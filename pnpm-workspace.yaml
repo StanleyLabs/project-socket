@@ -2,6 +2,7 @@ packages:
   - packages/*
   - apps/*
   - bodies/*
+  - checks/*
 
 saveExact: true
 engineStrict: true

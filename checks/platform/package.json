@@ -1,0 +1,9 @@
+{
+  "name": "platform-checks",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cedar-policy/cedar-wasm": "4.16.0",
+    "zod": "4.6.7"
+  }
+}
