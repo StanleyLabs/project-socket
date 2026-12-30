@@ -320,7 +320,7 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Depends on:** 8
 
 ### 12. Server: handshake
-- **Goal:** listen on 127.0.0.1 only. Run `hello`, `welcome`, `ping` and `pong`, track each body with the connection machine, and detect dead connections. If a `bodyId` is already connected, keep the first, refuse the second with a clear reason, and check the first at once, dropping it if it does not answer within 1 second.
+- **Goal:** listen on 127.0.0.1 only. Run `hello`, `welcome`, `ping` and `pong`, track each body with the connection machine, and detect dead connections. If a `bodyId` is already connected, keep the first, refuse the second with a clear reason, and check the first at once, dropping it if it does not answer within 1 second. Each WebSocket connection refuses anything over 1 MB and closes.
 - **Files:** `apps/brain/src/server/server.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/test/handshake.test.ts`, `apps/brain/test/duplicate-body.test.ts`
 - **Test:** a body opens only after its first `ping`; anything but `hello` first closes the connection; a wrong protocol version is logged and closed; browser origins are refused; a dead first connection is dropped so the next try succeeds.
 - **Depends on:** 6, 9, 10, 11
@@ -408,7 +408,7 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Depends on:** 6
 
 ### 25. Sim client
-- **Goal:** connect the parts to the brain using Node's built-in WebSocket client. Ping every 2 seconds, and treat 5 seconds without a reply as a disconnect. Add test switches to drop the connection, delay a message, send a result twice, withhold a result or change the clock.
+- **Goal:** connect the parts to the brain using Node's built-in WebSocket client. Ping every 2 seconds, and treat 5 seconds without a reply as a disconnect. Add test switches to drop the connection, delay a message, send a result twice, withhold a result or change the clock. The connection refuses anything over 1 MB and closes, and the body stops its work when the connection closes.
 - **Files:** `bodies/sim/src/client.ts`, `bodies/sim/src/main.ts`, `bodies/sim/test/client.test.ts`
 - **Test:** sends `hello`, checks `welcome`, then pings; refuses actions before its first measurement; stops itself before telling the brain; disconnect aborts work; `hello` is not sent again until old work has ended; malformed `stop` still stops.
 - **Depends on:** 22, 23, 24

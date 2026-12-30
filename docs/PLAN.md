@@ -223,6 +223,7 @@ Every type may also have a `description`. Any other keyword, such as `$ref`, `pa
 
 **Limits**
 
+- A whole message is at most 65,536 bytes of UTF-8 and at most 64 levels deep, counting the message object as level 1. The decoder enforces both.
 - Every time (`expiresAt`, `brainTime`, `observe.at`) is whole milliseconds since the Unix epoch, on the brain’s clock. The body converts `observe.at` before sending.
 - `ping` and `pong` ids are whole numbers of 0 or more. `brainNumber` is a whole number of 1 or more. `protocolVersion` is any whole number, so a mismatch can still be reported.
 - `bodyId`, `actionId`, `approvalId` and `sensor` are 1 to 128 characters. Capability names are 1 to 64 and unique within one `hello`.

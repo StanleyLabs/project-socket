@@ -316,14 +316,46 @@ describe.each(directions)('$name', (d) => {
       expect(isStop(filler + word)).toBe(false);
     });
 
-    it('stays fast on hostile text', () => {
-      const started = performance.now();
-      for (const unit of [':', 't:', '"t" : ', ' ', '"t":' + ' '.repeat(50), '\\', 't' + ' '.repeat(50) + ':']) {
-        decode(unit.repeat(Math.ceil(300_000 / unit.length)));
+    const megabyte = 1024 * 1024;
+    const fill = (unit: string) => unit.repeat(Math.ceil(megabyte / unit.length));
+    const almost = word.slice(0, -1);
+
+    // Retries a slow run, so a pause on a busy machine is not counted.
+    function timeOf(text: string): number {
+      let best = Infinity;
+      for (let run = 0; run < 3 && best >= 100; run++) {
+        const started = performance.now();
+        decode(text);
+        best = Math.min(best, performance.now() - started);
       }
-      decode('t' + ' '.repeat(300_000));
-      decode('"t":' + ' '.repeat(300_000));
-      expect(performance.now() - started).toBeLessThan(3_000);
+      return best;
+    }
+
+    it.each<[string, () => string]>([
+      ['quotes', () => fill('"')],
+      ['backslashes', () => fill('\\')],
+      ['escaped quotes', () => fill('\\"')],
+      ['colons', () => fill(':')],
+      ['"t": fragments', () => fill('"t":')],
+      ['"t":" fragments', () => fill('"t":"')],
+      ['bare t: fragments', () => fill('t:')],
+      ['fragments starting the word', () => fill(`t:${word.charAt(0)}x`)],
+      ['escaped fragments', () => fill(`"${escape('t')}":"${escape(almost)}x`)],
+      ['near misses', () => fill(`"t":"${almost}x",`)],
+      ['longer words', () => fill(`"t":"${word}x",`)],
+      ['spaces before a colon', () => `${fill(' ')}:`],
+      ['spaces after a colon', () => `"t":${fill(' ')}`],
+      ['wide characters', () => '€:t:'.repeat(Math.ceil(megabyte / 6))],
+    ])('searches 1 MB of %s in under 100 ms', (_name, build) => {
+      const text = build();
+      expect(decode(text)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
+      expect(timeOf(text)).toBeLessThan(100);
+    });
+
+    it('finds a stop at the end of 1 MB of fragments', () => {
+      const text = `${fill('"t":')}"t":"${word}`;
+      expect(decode(text)).toMatchObject({ ok: false, error: { isStop: true } });
+      expect(timeOf(text)).toBeLessThan(100);
     });
   });
 
