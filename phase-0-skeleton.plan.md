@@ -31,7 +31,7 @@ todos:
     status: completed
   - id: t10-event-bus
     content: "Task 10: Typed event bus"
-    status: pending
+    status: completed
   - id: t11-connection-machine
     content: "Task 11: Body connection state machine"
     status: pending
@@ -307,7 +307,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** changing the system time does not move the brain clock; entries survive reopening; actions sent but unfinished before a restart become `unknown`; a locked log fails immediately; leftover `actions.db-journal`, `-wal` and `-shm` files are recovered.
 - **Depends on:** 8
 
-### 10. Event bus
+### 10. Event bus (done)
 - **Goal:** the typed bus described above, wrapping Node's `EventEmitter`, with a callback that reports subscriber errors.
 - **Files:** `apps/brain/src/events/events.ts`, `apps/brain/src/events/bus.ts`, `apps/brain/test/bus.test.ts`
 - **Test:** a subscriber that throws, rejects or never finishes does not affect the publisher or another subscriber; events arrive in order; unsubscribing works; a subscriber cannot change the data others receive.
