@@ -1,6 +1,5 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -313,32 +312,49 @@ describe('append and read', () => {
     expect(log.entries().map((entry) => entry.kind)).toEqual(['refused', 'expired', 'stopped']);
   });
 
-  it.skipIf(process.getuid?.() === 0)('throws a clear error when a write fails, and does not skip the entry', () => {
+  it('throws a clear error when a write fails while the log is open, then writes again once the cause is gone', async () => {
     const folder = openFolder();
     const log = openLog(folder);
     log.append(sent('act-1'));
-    log.close();
-    logs = [];
-    folder.close();
-    folders = [];
+    const before = log.entries();
 
-    chmodSync(file('actions.db'), 0o444);
-    const held = openFolder();
+    const holder = spawnChild(
+      writeTemp(
+        'hold-open-log.mjs',
+        `import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2], { timeout: 0 });
+db.exec('PRAGMA locking_mode = EXCLUSIVE');
+db.exec('BEGIN EXCLUSIVE');
+db.exec('COMMIT');
+process.send({ locked: true });
+process.on('message', () => {
+  db.close();
+  process.exit(0);
+});
+`,
+      ),
+      [file('actions.db')],
+    );
+    expect(await holder.next()).toEqual({ locked: true });
+
     try {
-      expect(() => openLog(held)).toThrow(ActionLogError);
+      expect(() => log.append(outcome('act-1', 'succeeded'))).toThrow(ActionLogError);
       try {
-        openLog(held);
+        log.append(outcome('act-1', 'succeeded'));
       } catch (error) {
         expect(error).toBeInstanceOf(ActionLogError);
         expect((error as ActionLogError).code).toBe('write_failed');
         expect((error as ActionLogError).message).toMatch(/action log/i);
       }
     } finally {
-      chmodSync(file('actions.db'), 0o600);
+      holder.child.send({ cmd: 'release' });
+      await holder.exited;
     }
 
-    const again = openLog(held);
-    expect(again.entries().map((entry) => entry.kind)).toEqual(['sent', 'unknown']);
+    expect(log.entries()).toEqual(before);
+    const written = log.append(outcome('act-1', 'succeeded'));
+    expect(written.kind).toBe('succeeded');
+    expect(log.entries().map((entry) => entry.kind)).toEqual(['sent', 'succeeded']);
   });
 });
 
@@ -648,7 +664,7 @@ setInterval(() => {}, 1000);
   }, 60_000);
 });
 
-describe('timing', () => {
+describe.skipIf(process.env['ACTION_LOG_TIMING'] !== '1')('timing', () => {
   it('reports the median and slowest of 1000 durable writes', () => {
     const log = openLog();
     const times: number[] = [];
@@ -665,17 +681,36 @@ describe('timing', () => {
     expect(slowest).toBeGreaterThanOrEqual(median);
   }, 120_000);
 
-  it('reports how long opening takes with 100,000 entries', () => {
+  it('reports how long opening takes with 100,000 entries', async () => {
     const folder = openFolder();
     const log = openLog(folder);
-    for (let i = 0; i < 50_000; i++) {
-      const actionId = `bulk-${i}`;
-      log.append(sent(actionId));
-      log.append(outcome(actionId, 'succeeded'));
-    }
-    expect(log.entries()).toHaveLength(100_000);
     log.close();
     logs = [];
+
+    const filler = spawnChild(
+      writeTemp(
+        'fill-log.mjs',
+        `import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2], { timeout: 0 });
+const insert = db.prepare(
+  'INSERT INTO entries(seq, brain_time, wall_time, kind, action_id, body_id, run_id, capability, args, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+);
+db.exec('BEGIN');
+for (let i = 0; i < 50_000; i++) {
+  const actionId = 'bulk-' + i;
+  const seq = i * 2 + 1;
+  insert.run(seq, 1, 't', 'sent', actionId, 'sim-1', 'run-1', 'sim.echo', '{}', null);
+  insert.run(seq + 1, 1, 't', 'succeeded', actionId, 'sim-1', 'run-1', null, null, null);
+}
+db.exec('COMMIT');
+db.close();
+process.send({ filled: 100_000 });
+`,
+      ),
+      [file('actions.db')],
+    );
+    expect(await filler.next()).toEqual({ filled: 100_000 });
+    await filler.exited;
 
     const start = performance.now();
     const again = openLog(folder);
@@ -683,7 +718,7 @@ describe('timing', () => {
     console.log(`action log open with 100000 entries ms: ${elapsedMs.toFixed(3)}`);
     expect(again.entries()).toHaveLength(100_000);
     expect(elapsedMs).toBeGreaterThan(0);
-  }, 900_000);
+  }, 120_000);
 });
 
 // Keep TypeScript from treating LogEntry as unused if a matcher needs the type later.

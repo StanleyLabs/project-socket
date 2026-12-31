@@ -127,14 +127,11 @@ function pragmaText(db: DatabaseSync, name: string): string {
 
 function applySafety(db: DatabaseSync): void {
   db.exec('PRAGMA busy_timeout = 0');
-  db.exec('PRAGMA locking_mode = EXCLUSIVE');
   db.exec('PRAGMA journal_mode = DELETE');
   db.exec('PRAGMA synchronous = EXTRA');
   db.exec('PRAGMA fullfsync = ON');
   db.exec('PRAGMA checkpoint_fullfsync = ON');
   db.exec('PRAGMA foreign_keys = ON');
-  db.exec('BEGIN EXCLUSIVE');
-  db.exec('COMMIT');
 }
 
 function leftoversBeside(dir: string): string[] {
