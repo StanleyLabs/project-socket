@@ -584,21 +584,6 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }
   };
 
-  const drainWhilePaused = (connection: LiveConnection) => {
-    while (connection.paused && connection.inbox.length >= MESSAGE_QUEUE_RESUME) {
-      const next = connection.inbox.shift();
-      if (!next) break;
-      try {
-        handleIncoming(connection, next);
-      } catch (error) {
-        report(error);
-        closeConnection(connection, 'connection error');
-        return;
-      }
-    }
-    resumeIfNeeded(connection);
-  };
-
   const pump = (connection: LiveConnection) => {
     if (connection.pumping) return;
     connection.pumping = true;
@@ -619,9 +604,9 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
           closeConnection(connection, 'connection error');
         }
       };
-      if (connection.paused) {
-        while (connection.inbox.length > 0) handleNext();
-      } else {
+      const started = performance.now();
+      handleNext();
+      while (connection.inbox.length > 0 && performance.now() - started < 2) {
         handleNext();
       }
       resumeIfNeeded(connection);
@@ -682,7 +667,6 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
           report(error);
         }
       }
-      drainWhilePaused(connection);
       pump(connection);
     });
 

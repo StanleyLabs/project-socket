@@ -96,6 +96,7 @@ docs/PLAN.md needs, before planning the rest.
 - Secrets come from environment variables. Never log or commit them.
 
 ## Done means
+- While working, run only the test files you are changing. Run typecheck, lint and all tests once, at the end. If the same problem is not fixed after three tries, stop and explain it.
 - Typecheck, lint and tests pass, and you show me the output.
 - New behavior has a test that fails without the change.
 - Tests use fake models. Never call a paid API in a test.
