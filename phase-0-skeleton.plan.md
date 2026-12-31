@@ -155,6 +155,8 @@ flowchart LR
 
 ## State machines
 
+A plain-language description is in [docs/state-machines.md](docs/state-machines.md).
+
 **Action**
 
 ```mermaid
@@ -341,6 +343,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Goal:** the action lifecycle as a pure machine.
 - **Files:** `apps/brain/src/actions/action.machine.ts`, `apps/brain/test/action.machine.test.ts`
 - **Test:** every event in all ten states, generated from the full list so none can be missed, including late and duplicate results in each final state.
+- **Docs:** Add this machine to docs/state-machines.md.
 - **Depends on:** 8
 
 ### 16. Runs
@@ -385,6 +388,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Goal:** the fake body's lifecycle and queue as a pure machine.
 - **Files:** `bodies/sim/package.json`, `bodies/sim/src/executor.machine.ts`, `bodies/sim/test/executor.machine.test.ts`
 - **Test:** every event in every state, including work finishing during a stop, a new action arriving during a stop, and expiry while queued or running.
+- **Docs:** Add this machine to docs/state-machines.md.
 - **Depends on:** 6
 
 ### 22. Sim executor
