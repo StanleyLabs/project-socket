@@ -25,7 +25,7 @@ todos:
     status: completed
   - id: t08-data-folder
     content: "Task 8: Config, data folder lock and brain number"
-    status: pending
+    status: completed
   - id: t09-clock-log
     content: "Task 9: Brain clock and action log"
     status: pending
@@ -295,10 +295,10 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 - **Test:** fails if the committed schema no longer matches the Zod source, or if any example gives the wrong answer.
 - **Depends on:** 6
 
-### 8. Config and data folder
-- **Goal:** read `DATA_DIR` and `PORT` from the environment. Open the data folder with an exclusive lock held until the brain exits, and create or read the brain number, starting at 1.
+### 8. Config and data folder (done)
+- **Goal:** read `DATA_DIR` and `PORT` from the environment. Open the data folder with an exclusive lock held until the brain exits, and create or read the brain number, starting at 1. Take the lock on `lock.db` first, then hold an exclusive lock on `brain.db` as well. `lock.db` holds no information. If it is damaged, refuse to start; if it is missing and `brain.db` is valid, create it again.
 - **Files:** `apps/brain/package.json`, `apps/brain/src/config.ts`, `apps/brain/src/data-folder.ts`, `apps/brain/test/config.test.ts`, `apps/brain/test/data-folder.test.ts`
-- **Test:** a missing `DATA_DIR` stops startup; a second process is refused at once with a clear message and changes no files; the lock is released after a crash; the number survives a restart.
+- **Test:** a missing `DATA_DIR` stops startup; a second process is refused at once with a clear message and changes no files; the lock is released after a crash; the number survives a restart. On Linux and macOS, a second process is still refused after `lock.db` is deleted.
 - **Depends on:** 4
 
 ### 9. Brain clock and action log

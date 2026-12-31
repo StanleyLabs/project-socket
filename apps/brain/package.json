@@ -1,0 +1,15 @@
+{
+  "name": "brain",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cedar-policy/cedar-wasm": "4.16.0",
+    "protocol": "workspace:*",
+    "ws": "8.23.4",
+    "xstate": "5.33.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
+  }
+}

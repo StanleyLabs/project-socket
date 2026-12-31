@@ -287,6 +287,8 @@ An action moves through `requested`, `ready`, `sent` and, during a stop, `stoppi
 - A result counts only if it comes from the body that was given the action.
 - If two connections use the same `bodyId`, the first one stays and the second is refused. The brain checks the first at once and drops it if it does not answer, so a real reconnect works on the next try.
 - Only one brain can open a data folder. A second one refuses to start before it changes anything.
+- The brain takes that lock on `lock.db` in the data folder first, and then locks `brain.db` too. `lock.db` holds no information. It is safe to delete only when no brain is running.
+- Keep the data folder on a local disk. Do not use OneDrive, Dropbox or similar synced folders.
 - A move marks the old data folder as retired, so the old brain refuses to start. If it runs anyway, for example from a restored backup, bodies refuse its lower number. Restoring a backup on purpose must also raise the number.
 
 ### Repository
