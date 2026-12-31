@@ -298,13 +298,13 @@ These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026.
 ### 8. Config and data folder (done)
 - **Goal:** read `DATA_DIR` and `PORT` from the environment. Open the data folder with an exclusive lock held until the brain exits, and create or read the brain number, starting at 1. Take the lock on `lock.db` first, then hold an exclusive lock on `brain.db` as well. `lock.db` holds no information. If it is damaged, refuse to start; if it is missing and `brain.db` is valid, create it again.
 - **Files:** `apps/brain/package.json`, `apps/brain/src/config.ts`, `apps/brain/src/data-folder.ts`, `apps/brain/test/config.test.ts`, `apps/brain/test/data-folder.test.ts`
-- **Test:** a missing `DATA_DIR` stops startup; a second process is refused at once with a clear message and changes no files; the lock is released after a crash; the number survives a restart. On Linux and macOS, a second process is still refused after `lock.db` is deleted.
+- **Test:** a missing `DATA_DIR` stops startup; a second process is refused at once with a clear message and changes no files; the lock is released after a crash; the number survives a restart. On Linux and macOS, a second process is still refused after `lock.db` is deleted. After 50 force-quits at random moments, including during the very first start, the next brain starts by itself with the right number. Leftover `-journal`, `-wal` and `-shm` files are refused only beside `brain.db` and `lock.db`.
 - **Depends on:** 4
 
 ### 9. Brain clock and action log
-- **Goal:** the single brain clock, and an append-only event log at `DATA_DIR/actions.db`.
+- **Goal:** the single brain clock, and an append-only event log at `DATA_DIR/actions.db`. Leftovers beside `actions.db`, such as `actions.db-journal`, are normal after a crash, and this task must recover from them.
 - **Files:** `apps/brain/src/clock.ts`, `apps/brain/src/log/action-log.ts`, `apps/brain/test/clock.test.ts`, `apps/brain/test/action-log.test.ts`
-- **Test:** changing the system time does not move the brain clock; entries survive reopening; actions sent but unfinished before a restart become `unknown`; a locked log fails immediately.
+- **Test:** changing the system time does not move the brain clock; entries survive reopening; actions sent but unfinished before a restart become `unknown`; a locked log fails immediately; leftover `actions.db-journal`, `-wal` and `-shm` files are recovered.
 - **Depends on:** 8
 
 ### 10. Event bus

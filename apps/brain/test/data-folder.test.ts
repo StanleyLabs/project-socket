@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DataFolderError, openDataFolder, type DataFolder } from '../src/data-folder.ts';
+import { database, walFormat, withNumber } from './data-folder-helper.ts';
 
 // ---------------------------------------------------------------------------
 // Separate processes
@@ -130,79 +131,12 @@ function snapshot(target = dir): Record<string, string> {
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// SQLite fixtures. Tests may not import node:sqlite, so these few lines write
-// a two-page database holding one table with one column.
-// https://www.sqlite.org/fileformat2.html
-// ---------------------------------------------------------------------------
-
-const PAGE = 512;
-type Field = { type: number; bytes: Buffer };
-
-const integer = (value: number | bigint): Field => {
-  const bytes = Buffer.alloc(8);
-  bytes.writeBigInt64BE(BigInt(value));
-  return { type: 6, bytes };
-};
-const real = (value: number): Field => {
-  const bytes = Buffer.alloc(8);
-  bytes.writeDoubleBE(value);
-  return { type: 7, bytes };
-};
-const text = (value: string): Field => {
-  const bytes = Buffer.from(value);
-  return { type: 13 + 2 * bytes.length, bytes };
-};
-const blob = (bytes: Buffer): Field => ({ type: 12 + 2 * bytes.length, bytes });
-
-function cell(rowid: number, fields: Field[]): Buffer {
-  const header = Buffer.from([fields.length + 1, ...fields.map((field) => field.type)]);
-  const payload = Buffer.concat([header, ...fields.map((field) => field.bytes)]);
-  // Lengths and types must fit in one byte, and payloads must be at least 4 bytes.
-  if (payload.length < 4 || payload.length > 127 || fields.some((field) => field.type > 127)) {
-    throw new Error('Fixture is outside what this writer supports');
-  }
-  return Buffer.concat([Buffer.from([payload.length, rowid]), payload]);
-}
-
-function fillPage(page: Buffer, start: number, cells: Buffer[]): void {
-  page[start] = 0x0d; // table leaf
-  page.writeUInt16BE(cells.length, start + 3);
-  let end = PAGE;
-  cells.forEach((content, i) => {
-    end -= content.length;
-    content.copy(page, end);
-    page.writeUInt16BE(end, start + 8 + 2 * i);
-  });
-  page.writeUInt16BE(end, start + 5);
-}
-
-function database(rows: Field[], table = 'brain', column = 'brain_number'): Buffer {
-  const first = Buffer.alloc(PAGE);
-  const second = Buffer.alloc(PAGE);
-  first.write('SQLite format 3\0', 'latin1');
-  first.writeUInt16BE(PAGE, 16);
-  first.set([1, 1, 0, 64, 32, 32], 18);
-  first.writeUInt32BE(1, 24); // change counter
-  first.writeUInt32BE(2, 28); // pages
-  first.writeUInt32BE(1, 40); // schema cookie
-  first.writeUInt32BE(4, 44); // schema format
-  first.writeUInt32BE(1, 56); // UTF-8
-  first.writeUInt32BE(1, 92); // version-valid-for
-  first.writeUInt32BE(3_045_000, 96);
-  const rootPage = { type: 1, bytes: Buffer.from([2]) };
-  const sql = `CREATE TABLE ${table} (${column} INTEGER NOT NULL)`;
-  fillPage(first, 100, [cell(1, [text('table'), text(table), text(table), rootPage, text(sql)])]);
-  fillPage(second, 0, rows.map((row, i) => cell(i + 1, [row])));
-  return Buffer.concat([first, second]);
-}
-
-const withNumber = (value: number) => database([integer(value)]);
-
 function altered(change: (bytes: Buffer) => Buffer | void): Buffer {
   const bytes = withNumber(5);
   return change(bytes) ?? bytes;
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
 
@@ -361,6 +295,37 @@ describe('lock between processes', () => {
     expect(await second.open(dir)).toMatchObject({ kind: 'opened', brainNumber: 1 });
   }, SLOW);
 
+  it('starts by itself after 50 force-quits at random moments', async () => {
+    for (let i = 0; i < 50; i++) {
+      const target = path.join(root, `crash-${i}`);
+      const firstStart = i < 25;
+      let expected = 1;
+      if (!firstStart) {
+        mkdirSync(target);
+        writeFileSync(path.join(target, 'lock.db'), '');
+        writeFileSync(path.join(target, 'brain.db'), withNumber(7));
+        expected = 7;
+      }
+
+      const victim = await startBrain();
+      const opening = victim.open(target).catch(() => undefined);
+      // Random delay from just after the open request, so some kills land mid-start.
+      await sleep(Math.random() * (firstStart ? 25 : 40));
+      await victim.kill();
+      await opening;
+
+      const leftovers = existsSync(target) ? names(target) : [];
+      const next = await startBrain();
+      const outcome = await next.open(target);
+      if (outcome.kind !== 'opened' || outcome.brainNumber !== expected) {
+        throw new Error(
+          `Crash ${i} blocked the next start. leftovers=${JSON.stringify(leftovers)} outcome=${JSON.stringify(outcome)}`,
+        );
+      }
+      await next.close();
+    }
+  }, 120_000);
+
   it('releases the lock on a clean close while the process lives on', async () => {
     const [first, second] = await Promise.all([startBrain(), startBrain()]);
     expect(await first.open(dir)).toMatchObject({ kind: 'opened' });
@@ -415,30 +380,23 @@ describe('refusals that protect the brain number', () => {
     ['an empty file', () => Buffer.alloc(0)],
     ['text', () => Buffer.from('this is not a database '.repeat(40))],
     ['zeros', () => Buffer.alloc(4096)],
-    ['a cut-off file', () => altered((bytes) => bytes.subarray(0, PAGE))],
-    ['a partly cut-off page', () => altered((bytes) => bytes.subarray(0, PAGE + 100))],
+    ['a cut-off file', () => altered((bytes) => bytes.subarray(0, bytes.readUInt16BE(16)))],
+    ['a partly cut-off page', () => altered((bytes) => bytes.subarray(0, bytes.readUInt16BE(16) + 100))],
     ['extra bytes at the end', () => altered((bytes) => Buffer.concat([bytes, Buffer.alloc(10)]))],
-    ['a corrupt page', () => altered((bytes) => void bytes.fill(0xff, PAGE, PAGE + 20))],
-    [
-      'write-ahead log format',
-      () =>
-        altered((bytes) => {
-          bytes[18] = 2;
-          bytes[19] = 2;
-        }),
-    ],
-    ['an unrelated database', () => database([integer(3)], 'other')],
-    ['a missing column', () => database([integer(3)], 'brain', 'other')],
+    ['a corrupt page', () => altered((bytes) => void bytes.fill(0xff, bytes.readUInt16BE(16), bytes.readUInt16BE(16) + 20))],
+    ['write-ahead log format', () => walFormat(withNumber(5))],
+    ['an unrelated database', () => database([3], 'other')],
+    ['a missing column', () => database([3], 'brain', 'other')],
   ];
   const badNumbers: [string, () => Buffer][] = [
     ['zero', () => withNumber(0)],
     ['a negative number', () => withNumber(-3)],
-    ['a fraction', () => database([real(1.5)])],
-    ['text', () => database([text('abc')])],
-    ['bytes', () => database([blob(Buffer.from([1, 2]))])],
-    ['a number too large to be exact', () => database([integer(2n ** 60n)])],
+    ['a fraction', () => database([1.5])],
+    ['text', () => database(['abc'])],
+    ['bytes', () => database([Buffer.from([1, 2])])],
+    ['a number too large to be exact', () => database([2n ** 60n])],
     ['no number', () => database([])],
-    ['two numbers', () => database([integer(2), integer(3)])],
+    ['two numbers', () => database([2, 3])],
   ];
 
   const cases: [string, string, () => void][] = [
@@ -523,6 +481,18 @@ describe('lock.db', () => {
     expect(error.message).toMatch(/safe to delete only when no brain is running/);
     expect(snapshot()).toEqual(before);
   });
+});
+
+describe('leftovers beside other files', () => {
+  it.each(['actions.db-journal', 'actions.db-wal', 'actions.db-shm'])(
+    'starts when %s is left beside actions.db',
+    (name) => {
+      writeFileSync(file('brain.db'), withNumber(4));
+      writeFileSync(file('actions.db'), 'log');
+      writeFileSync(file(name), Buffer.alloc(512, 1));
+      expect(openHere().brainNumber).toBe(4);
+    },
+  );
 });
 
 describe('unusable folders', () => {

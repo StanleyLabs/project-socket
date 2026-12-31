@@ -594,7 +594,7 @@ These three ideas are inspired by [BUADive](https://github.com/AliSharjeell/BUAD
 
 **Test first:** save sample facts in SQLite, then ask about them in different words. Set the pass mark before running it. Add Qdrant only if this fails.
 
-**Build:** long-term memory, start on boot, backups, and a one-command move of the brain to another computer.
+**Build:** long-term memory, start on boot, backups, and a one-command move of the brain to another computer. Raising the brain number writes to `brain.db` while it is in use, so a crash then must recover by itself instead of refusing to start.
 
 **Done when:**
 

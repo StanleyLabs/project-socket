@@ -15,6 +15,7 @@ const onlyIn = (...allowed) => (file) => allowed.includes(file);
 // The platform checks exercise these libraries directly.
 const platformTest = 'checks/platform/platform.test.ts';
 const lockHolder = 'checks/platform/hold-lock.mjs';
+const dataFolderHelper = 'apps/brain/test/data-folder-helper.ts';
 
 // Each module may be imported only by the files its rule allows.
 const moduleRules = [
@@ -30,8 +31,8 @@ const moduleRules = [
   },
   {
     modules: ['node:sqlite'],
-    allows: onlyIn('apps/brain/src/data-folder.ts', 'apps/brain/src/log/action-log.ts', lockHolder),
-    where: 'apps/brain/src/data-folder.ts and apps/brain/src/log/action-log.ts',
+    allows: onlyIn('apps/brain/src/data-folder.ts', 'apps/brain/src/log/action-log.ts', lockHolder, dataFolderHelper),
+    where: 'apps/brain/src/data-folder.ts, apps/brain/src/log/action-log.ts and apps/brain/test/data-folder-helper.ts',
   },
   {
     modules: ['node:events', 'events'],
