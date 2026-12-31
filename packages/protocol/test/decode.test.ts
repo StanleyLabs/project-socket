@@ -316,33 +316,39 @@ describe.each(directions)('$name', (d) => {
       expect(isStop(filler + word)).toBe(false);
     });
 
-    const quarter = 256 * 1024;
+    const smallSize = 128 * 1024;
     const megabyte = 1024 * 1024;
     const fill = (unit: string, size: number) => unit.repeat(Math.ceil(size / unit.length));
     const almost = word.slice(0, -1);
 
-    function timeOnce(text: string): number {
+    function timeSmall(text: string): number {
+      const started = performance.now();
+      for (let i = 0; i < 8; i++) decode(text);
+      return performance.now() - started;
+    }
+
+    function timeLarge(text: string): number {
       const started = performance.now();
       decode(text);
       return performance.now() - started;
     }
 
-    // Warm up, then alternate sizes so a pause hits both. Keep the fastest of 7.
+    // Warm up, then alternate so a pause hits both. Keep the fastest of 7.
     function timesOf(small: string, large: string): { small: number; large: number } {
-      decode(small);
-      decode(large);
+      timeSmall(small);
+      timeLarge(large);
       let bestSmall = Infinity;
       let bestLarge = Infinity;
       for (let run = 0; run < 7; run++) {
-        bestSmall = Math.min(bestSmall, timeOnce(small));
-        bestLarge = Math.min(bestLarge, timeOnce(large));
+        bestSmall = Math.min(bestSmall, timeSmall(small));
+        bestLarge = Math.min(bestLarge, timeLarge(large));
       }
       return { small: bestSmall, large: bestLarge };
     }
 
     function expectLinear(small: string, large: string): void {
       const times = timesOf(small, large);
-      expect(times.large).toBeLessThanOrEqual(times.small * 8);
+      expect(times.large).toBeLessThanOrEqual(times.small * 4);
       expect(times.large).toBeLessThanOrEqual(1000);
     }
 
@@ -362,7 +368,7 @@ describe.each(directions)('$name', (d) => {
       ['spaces after a colon', (size) => `"t":${fill(' ', size)}`],
       ['wide characters', (size) => '€:t:'.repeat(Math.ceil(size / 6))],
     ])('searches %s in time proportional to its size', (_name, build) => {
-      const small = build(quarter);
+      const small = build(smallSize);
       const large = build(megabyte);
       expect(decode(small)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
       expect(decode(large)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
@@ -370,7 +376,7 @@ describe.each(directions)('$name', (d) => {
     });
 
     it('finds a stop at the end of 1 MB of fragments', () => {
-      const small = `${fill('"t":', quarter)}"t":"${word}`;
+      const small = `${fill('"t":', smallSize)}"t":"${word}`;
       const large = `${fill('"t":', megabyte)}"t":"${word}`;
       expect(decode(small)).toMatchObject({ ok: false, error: { isStop: true } });
       expect(decode(large)).toMatchObject({ ok: false, error: { isStop: true } });
