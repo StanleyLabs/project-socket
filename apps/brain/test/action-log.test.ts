@@ -349,6 +349,7 @@ try {
       const folder = openFolder();
       const log = openLog(folder);
       log.append(sent('act-1'));
+      log.append(outcome('act-1', 'succeeded'));
       const before = log.entries();
       log.close();
       logs = [];
@@ -364,7 +365,7 @@ try { process.on('SIGXFSZ', () => undefined); } catch {}
 const folder = openDataFolder(process.argv[2]);
 const log = openActionLog(folder, createBrainClock());
 try {
-  log.append({ kind: 'late_result', actionId: 'act-1', args: { blob: 'x'.repeat(50_000) } });
+  log.append({ kind: 'late_result', actionId: 'act-1', args: { blob: 'x'.repeat(1_000_000) } });
   console.log('REPORT ' + JSON.stringify({ kind: 'wrote', count: log.entries().length }));
 } catch (error) {
   console.log('REPORT ' + JSON.stringify({
@@ -411,8 +412,8 @@ try {
 
       const again = openLog(openFolder());
       expect(again.entries()).toEqual(before);
-      again.append(outcome('act-1', 'succeeded'));
-      expect(again.entries().map((entry) => entry.kind)).toEqual(['sent', 'succeeded']);
+      again.append(sent('act-2'));
+      expect(again.entries().map((entry) => entry.kind)).toEqual(['sent', 'succeeded', 'sent']);
     },
   );
 });
