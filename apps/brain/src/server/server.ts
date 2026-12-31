@@ -2,7 +2,7 @@
 // imports `ws`. It runs connection-machine effects and timers; it never
 // changes a body's state except by sending an event to the machine.
 import { createServer, type Server as HttpServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { PROTOCOL_VERSION, decodeBodyToBrain } from 'protocol';
 import type { BrainClock } from '../clock.ts';
@@ -15,6 +15,7 @@ export const PING_TIMEOUT_MS = 5_000;
 export const LIVENESS_TIMEOUT_MS = 5_000;
 export const DUPLICATE_PING_WAIT_MS = 1_000;
 export const CLOSE_FORCE_MS = 1_000;
+export const REQUEST_TIMEOUT_MS = 5_000;
 export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 export const HANDSHAKE_LOG_LIMIT = 10;
 export const HANDSHAKE_LOG_WINDOW_MS = 60_000;
@@ -86,6 +87,8 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
   const live = new Map<number, LiveConnection>();
   const pendingDisconnects: PendingDisconnect[] = [];
   const handshakeLogTimes: number[] = [];
+  const sockets = new Set<Socket>();
+  const requestTimers = new Map<Socket, TimerHandle>();
   let skippedHandshakeLogs = 0;
   let closed = false;
 
@@ -102,7 +105,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
   };
 
   const writeLog = (entry: NewLogEntry): boolean => {
-    flushPendingDisconnects();
+    if (!flushPendingDisconnects()) return false;
     try {
       options.log.append(entry);
       return true;
@@ -120,19 +123,27 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }
   };
 
-  const flushPendingDisconnects = () => {
+  const flushPendingDisconnects = (): boolean => {
     while (pendingDisconnects.length > 0) {
       const next = pendingDisconnects[0];
-      if (!next) return;
+      if (!next) return true;
       try {
         options.log.append({ kind: 'body_disconnected', bodyId: next.bodyId });
       } catch (error) {
         report(error);
-        return;
+        return false;
       }
       pendingDisconnects.shift();
       publishDisconnected(next.bodyId);
     }
+    return true;
+  };
+
+  const clearRequestTimer = (socket: Socket) => {
+    const handle = requestTimers.get(socket);
+    if (handle === undefined) return;
+    clearTimer(handle);
+    requestTimers.delete(socket);
   };
 
   const pruneHandshakeLogs = (now: number) => {
@@ -175,6 +186,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
 
   const finishDisconnect = (connection: LiveConnection) => {
     const { record } = connection;
+    if (record.closed) return;
     if (record.published) {
       const saved = writeLog({ kind: 'body_disconnected', bodyId: record.bodyId ?? undefined });
       if (saved) {
@@ -207,6 +219,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     if (bodyState(connection.record) !== 'closed') {
       registry.apply(connection.record, { type: 'disconnect' });
     }
+    finishDisconnect(connection);
 
     try {
       if (connection.socket.readyState === WebSocket.OPEN || connection.socket.readyState === WebSocket.CONNECTING) {
@@ -280,7 +293,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
 
   const checkDuplicate = (first: LiveConnection) => {
     if (first.closing) return;
-    clearTimer(first.duplicateTimer);
+    if (first.duplicateTimer !== undefined) return;
     let answered = false;
     const onPong = () => {
       answered = true;
@@ -393,6 +406,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
         markOpen(connection);
         startLiveness(connection);
       } else if (bodyState(connection.record) === 'open' || bodyState(connection.record) === 'stopping' || bodyState(connection.record) === 'held') {
+        if (!connection.record.published) markOpen(connection);
         startLiveness(connection);
       }
       return;
@@ -464,7 +478,8 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     });
   };
 
-  const httpServer: HttpServer = createServer((_request, response) => {
+  const httpServer: HttpServer = createServer((request, response) => {
+    clearRequestTimer(request.socket);
     response.writeHead(404);
     response.end();
   });
@@ -480,6 +495,22 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       }
       done(true);
     },
+  });
+
+  httpServer.on('connection', (socket) => {
+    sockets.add(socket);
+    const timer = options.timers.setTimeout(() => {
+      requestTimers.delete(socket);
+      socket.destroy();
+    }, REQUEST_TIMEOUT_MS);
+    requestTimers.set(socket, timer);
+    socket.on('close', () => {
+      clearRequestTimer(socket);
+      sockets.delete(socket);
+    });
+  });
+  httpServer.on('upgrade', (_request, socket) => {
+    clearRequestTimer(socket as Socket);
   });
 
   wss.on('connection', onConnection);
@@ -512,6 +543,10 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
         }
         clearConnectionTimers(connection);
         if (!connection.record.closed) finishDisconnect(connection);
+      }
+      for (const socket of [...sockets]) {
+        clearRequestTimer(socket);
+        socket.destroy();
       }
       await new Promise<void>((resolve) => {
         wss.close(() => resolve());

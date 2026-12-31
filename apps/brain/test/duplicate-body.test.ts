@@ -479,6 +479,40 @@ describe('duplicate bodies', () => {
     expect(harness!.connected[0]?.bodyId).toBe('race');
   });
 
+  it('lets a retrying second body in within 2 seconds when the first is silent, with no listener warning', async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => {
+      warnings.push(warning);
+    };
+    process.on('warning', onWarning);
+    try {
+      const first = await rawConnect(harness!.server.port);
+      first.sendText(JSON.stringify(hello('retry-dead')));
+      const welcome = await first.nextFrame();
+      expect(welcome.opcode).toBe(1);
+
+      let entered = false;
+      let elapsed = 0;
+      while (elapsed < 2_000) {
+        const candidate = await connectClient(harness!.url());
+        const outcome = await claim(candidate, 'retry-dead');
+        if (outcome === 'welcome') {
+          const pong = nextJson(candidate);
+          candidate.send(JSON.stringify({ t: 'ping', id: 1 }));
+          expect((await pong).t).toBe('pong');
+          entered = true;
+          break;
+        }
+        harness!.advance(400);
+        elapsed += 400;
+      }
+      expect(entered).toBe(true);
+      expect(warnings.filter((warning) => warning.name === 'MaxListenersExceededWarning')).toEqual([]);
+    } finally {
+      process.off('warning', onWarning);
+    }
+  });
+
   it('frees the bodyId at once when the first connection closes before open', async () => {
     const first = await connectClient(harness!.url());
     await handshake(first, 'early');

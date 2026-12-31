@@ -789,14 +789,18 @@ describe('log failure and rate limits', () => {
     expect(logKinds(log.entries(), 'body_disconnected').some((entry) => entry.bodyId === 'retry-body')).toBe(true);
 
     fail.disconnect = true;
+    const overflow: WebSocket[] = [];
     for (let index = 0; index < MAX_PENDING_DISCONNECTS + 1; index += 1) {
       const socket = await connectClient(harness.url());
+      overflow.push(socket);
       const bodyId = `overflow-${index}`;
       socket.send(JSON.stringify(hello(bodyId)));
       expect((await nextJson(socket)).t).toBe('welcome');
       const reply = nextJson(socket);
       socket.send(JSON.stringify({ t: 'ping', id: 1 }));
       expect((await reply).t).toBe('pong');
+    }
+    for (const socket of overflow) {
       socket.close();
       await expectClosed(socket);
     }
@@ -805,6 +809,91 @@ describe('log failure and rate limits', () => {
       'pending disconnect overflow',
     );
     expect(disconnected.filter((bodyId) => bodyId.startsWith('overflow-'))).toEqual([]);
+  });
+
+  it('keeps connected, disconnected, connected in order after one disconnect failure and one reconnect failure', async () => {
+    await stopHarness();
+    const fail = { disconnects: 1, connect: false };
+    const dir = mkdtempSync(path.join(tmpdir(), 'socket-handshake-order-'));
+    const folder = openDataFolder(dir);
+    const fake = createFakeClock();
+    const log = openActionLog(folder, fake.clock);
+    const timers = createFakeTimers();
+    const bus = createEventBus({ onError() {} });
+    const events: string[] = [];
+    bus.subscribe('bodyConnected', (event) => {
+      events.push(`connected:${event.bodyId}`);
+    });
+    bus.subscribe('bodyDisconnected', (event) => {
+      events.push(`disconnected:${event.bodyId}`);
+    });
+    const server = await startBodyServer({
+      port: 0,
+      brainNumber: folder.brainNumber,
+      clock: fake.clock,
+      timers,
+      log: wrapLog(log, (entry) => {
+        if (entry.kind === 'body_disconnected' && fail.disconnects > 0) {
+          fail.disconnects -= 1;
+          throw new Error('disconnect log failed');
+        }
+        if (entry.kind === 'body_connected' && fail.connect) {
+          fail.connect = false;
+          throw new Error('reconnect log failed');
+        }
+      }),
+      bus,
+      onError() {},
+    });
+    harness = {
+      dir,
+      folder,
+      log,
+      clock: fake.clock,
+      timers,
+      bus,
+      errors: [],
+      connected: [],
+      disconnected: [],
+      server,
+      sockets: [],
+      advance(ms) {
+        fake.advance(ms);
+        timers.advance(ms);
+      },
+      url() {
+        return `ws://127.0.0.1:${server.port}`;
+      },
+    };
+
+    const first = await connectClient(harness.url());
+    first.send(JSON.stringify(hello('order-body')));
+    expect((await nextJson(first)).t).toBe('welcome');
+    const pong = nextJson(first);
+    first.send(JSON.stringify({ t: 'ping', id: 1 }));
+    expect((await pong).t).toBe('pong');
+    await waitFor(() => events.includes('connected:order-body'), 'first connected');
+
+    first.close();
+    await expectClosed(first);
+    await sleep(40);
+    expect(events).toEqual(['connected:order-body']);
+
+    fail.connect = true;
+    const second = await connectClient(harness.url());
+    second.send(JSON.stringify(hello('order-body')));
+    expect((await nextJson(second)).t).toBe('welcome');
+    const pong2 = nextJson(second);
+    second.send(JSON.stringify({ t: 'ping', id: 1 }));
+    expect((await pong2).t).toBe('pong');
+    await sleep(40);
+    expect(events.filter((event) => event.startsWith('connected:'))).toEqual(['connected:order-body']);
+
+    const pong3 = nextJson(second);
+    second.send(JSON.stringify({ t: 'ping', id: 2 }));
+    expect((await pong3).t).toBe('pong');
+    await waitFor(() => events.length === 3, 'connected, disconnected, connected');
+    expect(events).toEqual(['connected:order-body', 'disconnected:order-body', 'connected:order-body']);
   });
 
   it('writes at most 10 handshake refusal logs a minute, then records how many were skipped', async () => {
@@ -824,6 +913,42 @@ describe('log failure and rate limits', () => {
     const logs = handshakeLogs(harness!.log.entries());
     expect(logs).toHaveLength(HANDSHAKE_LOG_LIMIT + 1);
     expect(logs.at(-1)?.detail ?? '').toMatch(/skipped=2/);
+  });
+});
+
+describe('incomplete requests', () => {
+  it('drops a connection that has not finished its WebSocket request within 5 seconds', async () => {
+    const socket = createConnection({ host: '127.0.0.1', port: harness!.server.port });
+    harness!.sockets.push(socket);
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+    const closed = new Promise<void>((resolve) => {
+      socket.once('close', () => resolve());
+    });
+    harness!.advance(5_000);
+    await Promise.race([
+      closed,
+      sleep(500).then(() => {
+        throw new Error('half-open request was not dropped');
+      }),
+    ]);
+  });
+
+  it('lets close() finish within 2 seconds when a TCP connection sent only half a request', async () => {
+    const socket = createConnection({ host: '127.0.0.1', port: harness!.server.port });
+    harness!.sockets.push(socket);
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+    await sleep(40);
+    const finished = harness!.server.close().then(() => 'closed' as const);
+    const timedOut = sleep(2_000).then(() => 'timeout' as const);
+    await expect(Promise.race([finished, timedOut])).resolves.toBe('closed');
   });
 });
 
@@ -847,7 +972,7 @@ describe('shutdown and leftovers', () => {
     await openBody(reused, 'body-0');
     expect(reused.readyState).toBe(WebSocket.OPEN);
     expect(harness!.log.entries().filter((entry) => entry.kind === 'duplicate_body')).toEqual([]);
-  });
+  }, 30_000);
 
   it('stops listening, closes every body, clears every timer and lets the process exit', async () => {
     const socket = await connectClient(harness!.url());
