@@ -2,7 +2,17 @@
 //
 // Open it only while this process holds the data folder lock. Close the log
 // before closing the data folder. Never open lock.db or brain.db from here.
-import { existsSync, readdirSync, statSync } from 'node:fs';
+// While this log is open, nothing else in the brain may open actions.db.
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -12,7 +22,9 @@ import type { DataFolder } from '../data-folder.ts';
 export const ACTION_LOG_SCHEMA_VERSION = 1;
 
 const LOG = 'actions.db';
+const NEW = 'actions.db-new';
 const SIDE_FILES = ['-journal', '-wal', '-shm'].map((suffix) => LOG + suffix);
+const NEW_SIDE_FILES = ['-journal', '-wal', '-shm'].map((suffix) => NEW + suffix);
 const OUTCOMES = new Set(['succeeded', 'failed', 'refused', 'expired', 'stopped', 'unknown']);
 
 const SQLITE_BUSY = 5;
@@ -127,11 +139,73 @@ function pragmaText(db: DatabaseSync, name: string): string {
 
 function applySafety(db: DatabaseSync): void {
   db.exec('PRAGMA busy_timeout = 0');
+  db.exec('PRAGMA locking_mode = EXCLUSIVE');
+  db.exec('BEGIN EXCLUSIVE');
+  db.exec('COMMIT');
   db.exec('PRAGMA journal_mode = DELETE');
   db.exec('PRAGMA synchronous = EXTRA');
   db.exec('PRAGMA fullfsync = ON');
   db.exec('PRAGMA checkpoint_fullfsync = ON');
   db.exec('PRAGMA foreign_keys = ON');
+}
+
+function syncFile(file: string): void {
+  const fd = openSync(file, 'r+');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function syncFolder(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fd = openSync(dir, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function removeFirstStartLeftovers(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const lower = name.toLowerCase();
+    if (lower !== NEW && !NEW_SIDE_FILES.includes(lower)) continue;
+    const target = path.join(dir, name);
+    if (!statSync(target).isFile()) {
+      throw new ActionLogError('damaged', `The leftover first-start file "${target}" is not an ordinary file.`);
+    }
+    rmSync(target);
+  }
+}
+
+/** Builds a complete log under a temporary name, then renames it into place. */
+function createNewLog(dir: string): void {
+  removeFirstStartLeftovers(dir);
+  const temporary = path.join(dir, NEW);
+  const db = new DatabaseSync(temporary, { timeout: 0 });
+  try {
+    applySafety(db);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      createSchema(db);
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // The failed create is already being reported.
+      }
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+  syncFile(temporary);
+  renameSync(temporary, path.join(dir, LOG));
+  syncFolder(dir);
 }
 
 function leftoversBeside(dir: string): string[] {
@@ -368,10 +442,22 @@ export function openActionLog(folder: DataFolder, clock: BrainClock): ActionLog 
   const file = path.join(folder.path, LOG);
   if (openLogs.has(file)) throw locked(file);
 
-  const existed = existsSync(file);
-  const leftovers = leftoversBeside(folder.path);
-  if (existed && leftovers.length === 0) inspectWithoutRecovery(file);
+  let existed = existsSync(file);
+  let leftovers = leftoversBeside(folder.path);
   if (!existed && leftovers.length > 0) throw damaged(file, `leftover files ${leftovers.join(', ')} sit beside a missing log`);
+  if (!existed) {
+    try {
+      createNewLog(folder.path);
+    } catch (error) {
+      if (error instanceof ActionLogError) throw error;
+      if (isBusy(error)) throw locked(file, error);
+      throw writeFailed(file, error);
+    }
+    existed = existsSync(file);
+    leftovers = leftoversBeside(folder.path);
+    if (!existed) throw damaged(file, 'the new log was not put in place');
+  }
+  if (existed && leftovers.length === 0) inspectWithoutRecovery(file);
   if (existed && !statSync(file).isFile()) throw damaged(file, 'it is not an ordinary file');
 
   const db = openDatabase(file);
@@ -383,7 +469,6 @@ export function openActionLog(folder: DataFolder, clock: BrainClock): ActionLog 
 
   try {
     applySafety(db);
-    if (!existed) createSchema(db);
     checkIntegrity(db, file);
     readSchemaVersion(db, file);
     recoverUnknown(db, clock, file);

@@ -29,8 +29,8 @@ docs/PLAN.md needs, before planning the rest.
   short record of work now running. That record is only for cleanup after a
   crash: action IDs and what is needed to end the work, never memories,
   screenshots or typed text. Delete it once the work has ended.
-- While he runs, the brain process never opens, reads or copies lock.db or
-  brain.db except through the held connections.
+- While he runs, the brain process never opens, reads or copies lock.db,
+  brain.db or actions.db except through the held connections.
 - Moving the brain retires the old copy and raises the brain number. Bodies
   refuse a brain with a lower number than the last one they accepted.
 - Bodies measure their clock difference from the brain on connect and at

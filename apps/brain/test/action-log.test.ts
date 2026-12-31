@@ -1,4 +1,4 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { fork, spawn, type ChildProcess } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -312,50 +312,109 @@ describe('append and read', () => {
     expect(log.entries().map((entry) => entry.kind)).toEqual(['refused', 'expired', 'stopped']);
   });
 
-  it('throws a clear error when a write fails while the log is open, then writes again once the cause is gone', async () => {
+  it('refuses another process that tries to read the open log, and the next write still works', async () => {
     const folder = openFolder();
     const log = openLog(folder);
     log.append(sent('act-1'));
-    const before = log.entries();
 
-    const holder = spawnChild(
+    const reader = spawnChild(
       writeTemp(
-        'hold-open-log.mjs',
+        'read-open-log.mjs',
         `import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync(process.argv[2], { timeout: 0 });
-db.exec('PRAGMA locking_mode = EXCLUSIVE');
-db.exec('BEGIN EXCLUSIVE');
-db.exec('COMMIT');
-process.send({ locked: true });
-process.on('message', () => {
+try {
+  const db = new DatabaseSync(process.argv[2], { timeout: 0, readOnly: true });
+  const rows = db.prepare('SELECT count(*) AS n FROM entries').get();
   db.close();
-  process.exit(0);
-});
+  process.send({ ok: true, rows });
+} catch (error) {
+  process.send({ ok: false, message: String(error.message) });
+}
 `,
       ),
       [file('actions.db')],
     );
-    expect(await holder.next()).toEqual({ locked: true });
+    const result = (await reader.next()) as { ok: boolean; message?: string };
+    await reader.exited;
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/locked|busy/i);
 
-    try {
-      expect(() => log.append(outcome('act-1', 'succeeded'))).toThrow(ActionLogError);
-      try {
-        log.append(outcome('act-1', 'succeeded'));
-      } catch (error) {
-        expect(error).toBeInstanceOf(ActionLogError);
-        expect((error as ActionLogError).code).toBe('write_failed');
-        expect((error as ActionLogError).message).toMatch(/action log/i);
-      }
-    } finally {
-      holder.child.send({ cmd: 'release' });
-      await holder.exited;
-    }
-
-    expect(log.entries()).toEqual(before);
     const written = log.append(outcome('act-1', 'succeeded'));
     expect(written.kind).toBe('succeeded');
     expect(log.entries().map((entry) => entry.kind)).toEqual(['sent', 'succeeded']);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'throws a clear error when a write fails under a file size limit, then writes after the limit is gone',
+    async () => {
+      const folder = openFolder();
+      const log = openLog(folder);
+      log.append(sent('act-1'));
+      const before = log.entries();
+      log.close();
+      logs = [];
+      folder.close();
+      folders = [];
+
+      const worker = writeTemp(
+        'limited-write.mjs',
+        `import { openDataFolder } from ${JSON.stringify(pathToFileURL(dataFolderSrc).href)};
+import { createBrainClock } from ${JSON.stringify(pathToFileURL(clockSrc).href)};
+import { openActionLog, ActionLogError } from ${JSON.stringify(pathToFileURL(actionLogSrc).href)};
+try { process.on('SIGXFSZ', () => undefined); } catch {}
+const folder = openDataFolder(process.argv[2]);
+const log = openActionLog(folder, createBrainClock());
+try {
+  log.append({ kind: 'late_result', actionId: 'act-1', args: { blob: 'x'.repeat(50_000) } });
+  console.log('REPORT ' + JSON.stringify({ kind: 'wrote', count: log.entries().length }));
+} catch (error) {
+  console.log('REPORT ' + JSON.stringify({
+    kind: 'failed',
+    code: error instanceof ActionLogError ? error.code : undefined,
+    message: String(error instanceof Error ? error.message : error),
+    count: log.entries().length,
+  }));
+} finally {
+  log.close();
+  folder.close();
+}
+`,
+      );
+      const limitBlocks = Math.ceil(statSync(file('actions.db')).size / 512) + 4;
+      const child = spawn('bash', [
+        '-c',
+        `ulimit -S -f ${limitBlocks}; exec node --experimental-strip-types ${JSON.stringify(worker)} ${JSON.stringify(dir)}`,
+      ]);
+      children.push({ child, exited: new Promise((resolve) => child.once('exit', () => resolve())) });
+      const output = await new Promise<string>((resolve, reject) => {
+        let text = '';
+        let err = '';
+        child.stdout?.on('data', (chunk: Buffer) => {
+          text += chunk.toString();
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          err += chunk.toString();
+        });
+        child.once('error', reject);
+        child.once('exit', (code) => {
+          if (!text.includes('REPORT ')) reject(new Error(`limited write child exited ${code}: ${err || text}`));
+          else resolve(text);
+        });
+      });
+      const reportLine = output.split(/\r?\n/).find((line) => line.startsWith('REPORT '));
+      const report = z
+        .object({ kind: z.enum(['wrote', 'failed']), code: z.string().optional(), message: z.string().optional(), count: z.number() })
+        .parse(JSON.parse((reportLine ?? '').slice('REPORT '.length)));
+      expect(report.kind).toBe('failed');
+      expect(report.code).toBe('write_failed');
+      expect(report.message).toMatch(/action log/i);
+      expect(report.count).toBe(before.length);
+
+      const again = openLog(openFolder());
+      expect(again.entries()).toEqual(before);
+      again.append(outcome('act-1', 'succeeded'));
+      expect(again.entries().map((entry) => entry.kind)).toEqual(['sent', 'succeeded']);
+    },
+  );
 });
 
 describe('append-only rules', () => {
@@ -441,14 +500,19 @@ describe('restart recovery', () => {
       folder.close();
       folders = [];
 
+      const beforeCrash = readFileSync(file('actions.db'));
+
       if (leftover === 'actions.db-journal') {
         const script = writeTemp(
           'leave-journal.mjs',
           `import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(process.argv[2], { timeout: 0 });
 db.exec('PRAGMA journal_mode = DELETE');
+db.exec('PRAGMA cache_size = 1');
 db.exec('BEGIN EXCLUSIVE');
-db.exec("INSERT INTO entries(brain_time, wall_time, kind, action_id) VALUES (1, 't', 'late_result', 'act-1')");
+const insert = db.prepare("INSERT INTO entries(brain_time, wall_time, kind, action_id, detail) VALUES (1, 't', 'late_result', 'act-1', ?)");
+const blob = 'x'.repeat(8000);
+for (let i = 0; i < 80; i++) insert.run(blob);
 process.send({ ready: true });
 setInterval(() => {}, 1000);
 `,
@@ -477,15 +541,19 @@ setInterval(() => {}, 1000);
         await child.exited;
       }
 
-      expect(existsSync(file(leftover)) || leftover === 'actions.db-journal' || leftover.endsWith('wal') || leftover.endsWith('shm')).toBe(
-        true,
-      );
+      expect(existsSync(file(leftover))).toBe(true);
+      if (leftover === 'actions.db-journal') {
+        expect(readFileSync(file('actions.db')).equals(beforeCrash)).toBe(false);
+      }
 
       const held = openFolder();
       const again = openLog(held);
       const entries = again.entries();
       expect(entries.slice(0, written.length)).toEqual(written);
       expect(entries.some((entry) => entry.kind === 'succeeded')).toBe(true);
+      if (leftover === 'actions.db-journal') {
+        expect(entries.some((entry) => entry.kind === 'late_result')).toBe(false);
+      }
     },
   );
 });
@@ -616,6 +684,39 @@ process.on('disconnect', () => {
       const again = openLog(folder);
       expect(again.entries().filter((entry) => entry.kind === 'unknown')).toHaveLength(unknowns.length);
       again.close();
+      logs = [];
+      folder.close();
+      folders = [];
+    }
+  }, 180_000);
+
+  it('opens normally after 100 force-quits during the first start of the log', async () => {
+    const starter = writeTemp(
+      'first-start.mjs',
+      `import { openDataFolder } from ${JSON.stringify(pathToFileURL(dataFolderSrc).href)};
+import { createBrainClock } from ${JSON.stringify(pathToFileURL(clockSrc).href)};
+import { openActionLog } from ${JSON.stringify(pathToFileURL(actionLogSrc).href)};
+const folder = openDataFolder(process.argv[2]);
+process.send({ kind: 'ready' });
+const log = openActionLog(folder, createBrainClock());
+process.send({ kind: 'opened' });
+setInterval(() => {}, 1000);
+`,
+    );
+
+    for (let i = 0; i < 100; i++) {
+      const target = path.join(root, `first-${i}`);
+      mkdirSync(target);
+      const child = spawnChild(starter, [target]);
+      expect(await child.next()).toEqual({ kind: 'ready' });
+      await sleep(Math.random() * 40);
+      child.child.kill('SIGKILL');
+      await child.exited;
+
+      const folder = openFolder(target);
+      const log = openLog(folder);
+      expect(log.entries()).toEqual([]);
+      log.close();
       logs = [];
       folder.close();
       folders = [];
