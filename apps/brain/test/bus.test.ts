@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createConnection, createServer, type AddressInfo, type Socket } from 'node:net';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BodyToBrain, BrainToBody, Capability, ResultCode } from 'protocol';
@@ -116,27 +116,48 @@ describe('event types', () => {
     bus.publish('bodyConnected', { bodyId: 'body-1' });
   });
 
-  it('gives each handler read-only data, including seq on sent, finished and stop', () => {
+  it('gives each handler read-only data, including seq on sent, finished and stop', async () => {
     const bus = openBus();
+    const seen: { name: string; seq: number; runId?: string; assignThrew: boolean }[] = [];
     bus.subscribe('actionSent', (data) => {
-      expect(data.seq).toBe(4);
-      // @ts-expect-error published data is read-only
-      data.seq = 99;
+      let assignThrew = false;
+      try {
+        // @ts-expect-error published data is read-only
+        data.seq = 99;
+      } catch {
+        assignThrew = true;
+      }
+      seen.push({ name: 'actionSent', seq: data.seq, assignThrew });
     });
     bus.subscribe('actionFinished', (data) => {
-      expect(data.seq).toBe(5);
-      expect(data.runId).toBe('run-1');
-      // @ts-expect-error published data is read-only
-      data.outcome = 'succeeded';
+      let assignThrew = false;
+      try {
+        // @ts-expect-error published data is read-only
+        data.outcome = 'succeeded';
+      } catch {
+        assignThrew = true;
+      }
+      seen.push({ name: 'actionFinished', seq: data.seq, runId: data.runId, assignThrew });
     });
     bus.subscribe('stopRequested', (data) => {
-      expect(data.seq).toBe(6);
-      // @ts-expect-error published data is read-only
-      data.source = 'voice';
+      let assignThrew = false;
+      try {
+        // @ts-expect-error published data is read-only
+        data.source = 'voice';
+      } catch {
+        assignThrew = true;
+      }
+      seen.push({ name: 'stopRequested', seq: data.seq, assignThrew });
     });
     bus.publish('actionSent', sent);
     bus.publish('actionFinished', finished);
     bus.publish('stopRequested', stopped);
+    await waitUntil(() => seen.length === 3, 'read-only delivery');
+    expect(seen).toEqual([
+      { name: 'actionSent', seq: 4, assignThrew: true },
+      { name: 'actionFinished', seq: 5, runId: 'run-1', assignThrew: true },
+      { name: 'stopRequested', seq: 6, assignThrew: true },
+    ]);
   });
 });
 
@@ -174,43 +195,76 @@ describe('event bus', () => {
     expect(seen).toEqual(['sent-a', 'sent-b', 'finished', 'progress']);
   });
 
-  it('lets a waiting network message run before 1000 queued events have all been delivered', async () => {
+  it('lets a network message sent after the first event run before event 500', async () => {
     const bus = openBus();
     const server = createServer();
     server.listen(0, '127.0.0.1');
     await onceEvent(server, 'listening');
     const { port } = server.address() as AddressInfo;
-    const client = createConnection({ port, host: '127.0.0.1' });
     const accepted = new Promise<Socket>((resolve) => {
       server.once('connection', resolve);
     });
-    await onceEvent(client, 'connect');
-    const socket = await accepted;
 
-    client.write('stop');
-    await onceEvent(socket, 'readable');
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { createConnection } from 'node:net';
+         const socket = createConnection({ port: ${port}, host: '127.0.0.1' }, () => {
+           process.stdout.write('ready\\n');
+           process.stdin.once('data', () => {
+             socket.end('stop');
+           });
+         });
+        `,
+      ],
+      { stdio: ['pipe', 'pipe', 'inherit'] },
+    );
 
-    let deliveredCount = 0;
-    let networkAt: number | undefined;
-    socket.on('readable', () => {
-      socket.read();
-      networkAt = deliveredCount;
-    });
-    bus.subscribe('progressReported', () => {
-      deliveredCount += 1;
-    });
-    for (let i = 0; i < 1000; i++) {
-      bus.publish('progressReported', { ...progress, label: `step ${i}` });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for the sender to connect')), 3000);
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (chunk.toString().includes('ready')) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`The sender exited before connecting (${code})`));
+        });
+      });
+      const socket = await accepted;
+
+      let deliveredCount = 0;
+      let networkAt: number | undefined;
+      socket.on('readable', () => {
+        if (socket.read() !== null) networkAt = deliveredCount;
+      });
+      bus.subscribe('progressReported', () => {
+        deliveredCount += 1;
+        if (deliveredCount === 1) child.stdin?.write('go');
+        const until = performance.now() + 1;
+        while (performance.now() < until) {
+          // Each event occupies the brain for about 1 ms.
+        }
+      });
+      for (let i = 0; i < 1000; i++) {
+        bus.publish('progressReported', { ...progress, label: `step ${i}` });
+      }
+
+      await waitUntil(() => deliveredCount === 1000 && networkAt !== undefined, 'network and 1000 events', 10000);
+      expect(networkAt).toBeLessThan(500);
+
+      socket.destroy();
+    } finally {
+      child.kill();
+      server.close();
+      await onceEvent(server, 'close');
     }
-
-    await waitUntil(() => deliveredCount === 1000 && networkAt !== undefined, 'network and 1000 events', 5000);
-    expect(networkAt).toBeLessThan(1000);
-
-    client.destroy();
-    socket.destroy();
-    server.close();
-    await onceEvent(server, 'close');
-  });
+  }, 15000);
 
   it('still delivers to later subscribers when one throws', async () => {
     const errors: { error: unknown; name: BrainEventName }[] = [];
@@ -293,14 +347,19 @@ describe('event bus', () => {
       capabilities: [{ ...capability, params: { ...capability.params, properties: {} } }],
     };
     const received: DeepReadonly<BrainEventMap['bodyConnected']>[] = [];
+    const mutation = { bodyIdThrew: false, pushThrew: false };
     bus.subscribe('bodyConnected', (data) => {
       received.push(data);
-      expect(() => {
+      try {
         (data as BrainEventMap['bodyConnected']).bodyId = 'mutated-by-subscriber';
-      }).toThrow();
-      expect(() => {
+      } catch {
+        mutation.bodyIdThrew = true;
+      }
+      try {
         (data.capabilities as Capability[]).push(capability);
-      }).toThrow();
+      } catch {
+        mutation.pushThrew = true;
+      }
     });
     bus.subscribe('bodyConnected', (data) => {
       received.push(data);
@@ -320,6 +379,7 @@ describe('event bus', () => {
     expect(Object.isFrozen(received[0])).toBe(true);
     expect(Object.isFrozen(received[0]?.capabilities)).toBe(true);
     expect(Object.isFrozen(received[0]?.capabilities[0])).toBe(true);
+    expect(mutation).toEqual({ bodyIdThrew: true, pushThrew: true });
   });
 
   it('unsubscribes safely twice and skips events already waiting', async () => {
@@ -392,6 +452,27 @@ describe('event bus', () => {
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     expect(seen).toEqual([]);
+  });
+
+  it('lets nobody receive more after a subscriber closes the bus mid-event', async () => {
+    const bus = openBus();
+    const seen: string[] = [];
+    bus.subscribe('bodyConnected', () => {
+      seen.push('first');
+      bus.close();
+    });
+    bus.subscribe('bodyConnected', () => {
+      seen.push('second');
+    });
+    bus.subscribe('bodyDisconnected', () => {
+      seen.push('disconnected');
+    });
+    bus.publish('bodyConnected', connected);
+    bus.publish('bodyDisconnected', disconnected);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(seen).toEqual(['first']);
   });
 
   it('does not keep the process running while idle', async () => {

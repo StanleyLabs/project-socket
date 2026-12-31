@@ -91,6 +91,7 @@ export function createEventBus(options: EventBusOptions): EventBus {
     // Walk the publish-time snapshot so a new subscriber misses this event,
     // and skip anyone who unsubscribed while it was waiting.
     for (const subscriber of item.subscribers) {
+      if (closed) break;
       if (!subscriber.active) continue;
       try {
         const result = subscriber.handler(item.data);
