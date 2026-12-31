@@ -4,11 +4,13 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { PROTOCOL_VERSION, decodeBodyToBrain } from 'protocol';
+import { PROTOCOL_VERSION, decodeBodyToBrain, type BodyToBrain, type BrainToBody } from 'protocol';
 import type { BrainClock } from '../clock.ts';
 import type { EventBus } from '../events/bus.ts';
 import type { NewLogEntry } from '../log/action-log.ts';
 import { bodyState, createBodyRegistry, type BodyRecord } from './bodies.ts';
+import { canSend, openActionIds } from './connection.machine.ts';
+import { createProgressLimit } from './progress-limit.ts';
 
 export const HELLO_TIMEOUT_MS = 5_000;
 export const PING_TIMEOUT_MS = 5_000;
@@ -20,6 +22,8 @@ export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 export const HANDSHAKE_LOG_LIMIT = 10;
 export const HANDSHAKE_LOG_WINDOW_MS = 60_000;
 export const MAX_PENDING_DISCONNECTS = 100;
+export const INVALID_MESSAGE_LIMIT = 10;
+export const INVALID_MESSAGE_WINDOW_MS = 10_000;
 
 const HOST = '127.0.0.1';
 
@@ -34,9 +38,22 @@ export type BodyLog = {
   append(entry: NewLogEntry): unknown;
 };
 
+type ResultMessage = Extract<BodyToBrain, { t: 'result' }>;
+type ActMessage = Extract<BrainToBody, { t: 'act' }>;
+type UserStopSource = Extract<BodyToBrain, { t: 'user_stop' }>['source'];
+
+export type UserStopNotice = {
+  bodyId: string | null;
+  source: UserStopSource | null;
+  damaged: boolean;
+};
+
+export type SendActResult = 'sent' | 'not_sent' | 'unknown';
+
 export type BodyServer = {
   readonly host: string;
   readonly port: number;
+  sendAct(bodyId: string, message: ActMessage): SendActResult;
   close(): Promise<void>;
 };
 
@@ -48,6 +65,14 @@ export type BodyServerOptions = {
   log: BodyLog;
   bus: EventBus;
   onError: (error: unknown) => void;
+  onUserStop: (notice: UserStopNotice) => void;
+  onResult: (bodyId: string, message: ResultMessage, wasOpen: boolean) => void;
+  onDisconnect: (bodyId: string, openActionIds: string[]) => void;
+};
+
+type IncomingMessage = {
+  data: RawData;
+  isBinary: boolean;
 };
 
 type LiveConnection = {
@@ -59,6 +84,12 @@ type LiveConnection = {
   duplicateTimer: TimerHandle | undefined;
   forceCloseTimer: TimerHandle | undefined;
   closing: boolean;
+  helloAccepted: boolean;
+  reachedOpen: boolean;
+  disconnectNotified: boolean;
+  invalidTimes: number[];
+  inbox: IncomingMessage[];
+  pumping: boolean;
 };
 
 type PendingDisconnect = {
@@ -81,6 +112,11 @@ function withSkip(detail: string, skipped: number): string {
   return text.length <= 500 ? text : text.slice(0, 500);
 }
 
+function isUserStop(decoded: ReturnType<typeof decodeBodyToBrain>): boolean {
+  if (decoded.ok) return decoded.message.t === 'user_stop';
+  return decoded.error.isStop;
+}
+
 /** Starts the body WebSocket server on 127.0.0.1. Port 0 picks a free port. */
 export async function startBodyServer(options: BodyServerOptions): Promise<BodyServer> {
   const registry = createBodyRegistry();
@@ -89,6 +125,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
   const handshakeLogTimes: number[] = [];
   const sockets = new Set<Socket>();
   const requestTimers = new Map<Socket, TimerHandle>();
+  const progressLimit = createProgressLimit(options.clock);
   let skippedHandshakeLogs = 0;
   let closed = false;
 
@@ -184,6 +221,22 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     connection.forceCloseTimer = undefined;
   };
 
+  const notifyDisconnect = (connection: LiveConnection) => {
+    const { record } = connection;
+    const ids = openActionIds(record.snapshot);
+    if (bodyState(record) !== 'closed') {
+      registry.apply(record, { type: 'disconnect' });
+    }
+    if (!connection.reachedOpen || connection.disconnectNotified || !record.bodyId) return;
+    connection.disconnectNotified = true;
+    progressLimit.drop(record.bodyId);
+    try {
+      options.onDisconnect(record.bodyId, ids);
+    } catch (error) {
+      report(error);
+    }
+  };
+
   const finishDisconnect = (connection: LiveConnection) => {
     const { record } = connection;
     if (record.closed) return;
@@ -216,9 +269,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     connection.livenessTimer = undefined;
     connection.duplicateTimer = undefined;
 
-    if (bodyState(connection.record) !== 'closed') {
-      registry.apply(connection.record, { type: 'disconnect' });
-    }
+    notifyDisconnect(connection);
     finishDisconnect(connection);
 
     try {
@@ -277,6 +328,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
   const markOpen = (connection: LiveConnection) => {
     const hello = connection.record.hello;
     if (!hello) return;
+    connection.reachedOpen = true;
     const saved = writeLog({ kind: 'body_connected', bodyId: hello.bodyId });
     if (!saved) return;
     connection.record.published = true;
@@ -312,6 +364,33 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       first.socket.off('pong', onPong);
       if (!answered && !first.closing) closeConnection(first, 'duplicate body check failed');
     }, DUPLICATE_PING_WAIT_MS);
+  };
+
+  const callUserStop = (connection: LiveConnection, decoded: ReturnType<typeof decodeBodyToBrain>) => {
+    const valid = decoded.ok && decoded.message.t === 'user_stop' ? decoded.message : undefined;
+    try {
+      options.onUserStop({
+        bodyId: connection.helloAccepted ? connection.record.bodyId : null,
+        source: valid ? valid.source : null,
+        damaged: valid === undefined,
+      });
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const noteInvalid = (connection: LiveConnection, paths: string, size: number) => {
+    const now = options.clock.now();
+    connection.invalidTimes = connection.invalidTimes.filter((at) => now - at < INVALID_MESSAGE_WINDOW_MS);
+    connection.invalidTimes.push(now);
+    writeHandshakeLog({
+      kind: 'invalid_message',
+      bodyId: connection.record.bodyId ?? undefined,
+      detail: `paths=${paths} size=${size}`,
+    });
+    if (connection.invalidTimes.length >= INVALID_MESSAGE_LIMIT) {
+      closeConnection(connection, 'too many invalid messages');
+    }
   };
 
   const handleFirstMessage = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
@@ -366,6 +445,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       return;
     }
 
+    connection.helloAccepted = true;
     clearTimer(connection.helloTimer);
     connection.helloTimer = undefined;
     const effects = registry.apply(connection.record, { type: 'hello' });
@@ -386,9 +466,11 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       closeConnection(connection, 'binary messages are not allowed');
       return;
     }
-    const decoded = decodeBodyToBrain(rawText(data));
+    const text = rawText(data);
+    const decoded = decodeBodyToBrain(text);
     if (!decoded.ok) {
-      // Invalid messages after hello are dropped until task 13 logs them.
+      const paths = decoded.error.paths.join(',') || '(root)';
+      noteInvalid(connection, paths, decoded.error.size);
       return;
     }
     const message = decoded.message;
@@ -416,8 +498,77 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       runEffects(connection, effects, 'unexpected hello');
       return;
     }
-    // Task 13 will route results and user_stop. Nothing can send an action yet,
-    // so dropping result, user_stop, progress and observe is safe for now.
+    if (message.t === 'result') {
+      const bodyId = connection.record.bodyId;
+      if (!bodyId) return;
+      const wasOpen = openActionIds(connection.record.snapshot).includes(message.actionId);
+      registry.apply(connection.record, {
+        type: 'result',
+        actionId: message.actionId,
+        brainTime: options.clock.now(),
+      });
+      try {
+        options.onResult(bodyId, message, wasOpen);
+      } catch (error) {
+        report(error);
+      }
+      return;
+    }
+    if (message.t === 'progress') {
+      const bodyId = connection.record.bodyId;
+      if (!bodyId) return;
+      if (!openActionIds(connection.record.snapshot).includes(message.actionId)) return;
+      if (!progressLimit.allow(bodyId)) return;
+      try {
+        options.bus.publish('progressReported', {
+          bodyId,
+          actionId: message.actionId,
+          label: message.label,
+          state: message.state,
+          target: message.target,
+        });
+      } catch (error) {
+        report(error);
+      }
+      return;
+    }
+    if (message.t === 'observe') return;
+  };
+
+  const handleIncoming = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
+    const text = rawText(data);
+    const decoded = decodeBodyToBrain(text);
+    if (isUserStop(decoded)) {
+      callUserStop(connection, decoded);
+      if (!connection.helloAccepted && !connection.closing && !connection.record.closed) {
+        const effects = registry.apply(connection.record, { type: 'badHello' });
+        runEffects(connection, effects, 'bad hello');
+      }
+      return;
+    }
+    if (connection.closing || connection.record.closed) return;
+    if (bodyState(connection.record) === 'awaitingHello') handleFirstMessage(connection, data, isBinary);
+    else handleLaterMessage(connection, data, isBinary);
+  };
+
+  const pump = (connection: LiveConnection) => {
+    if (connection.pumping) return;
+    connection.pumping = true;
+    const step = () => {
+      const next = connection.inbox.shift();
+      if (!next) {
+        connection.pumping = false;
+        return;
+      }
+      try {
+        handleIncoming(connection, next.data, next.isBinary);
+      } catch (error) {
+        report(error);
+        closeConnection(connection, 'connection error');
+      }
+      setImmediate(step);
+    };
+    step();
   };
 
   const onConnection = (socket: WebSocket) => {
@@ -435,6 +586,12 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       duplicateTimer: undefined,
       forceCloseTimer: undefined,
       closing: false,
+      helloAccepted: false,
+      reachedOpen: false,
+      disconnectNotified: false,
+      invalidTimes: [],
+      inbox: [],
+      pumping: false,
     };
     live.set(record.connectionId, connection);
 
@@ -446,21 +603,15 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }, HELLO_TIMEOUT_MS);
 
     socket.on('message', (data, isBinary) => {
-      try {
-        if (connection.closing || record.closed) return;
-        if (bodyState(record) === 'awaitingHello') handleFirstMessage(connection, data, isBinary);
-        else handleLaterMessage(connection, data, isBinary);
-      } catch (error) {
-        report(error);
-        closeConnection(connection, 'connection error');
-      }
+      connection.inbox.push({ data, isBinary });
+      pump(connection);
     });
 
     socket.on('close', () => {
       try {
         clearConnectionTimers(connection);
         if (!record.closed) {
-          if (bodyState(record) !== 'closed') registry.apply(record, { type: 'disconnect' });
+          notifyDisconnect(connection);
           finishDisconnect(connection);
         }
       } catch (error) {
@@ -527,9 +678,29 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
 
   const address = httpServer.address() as AddressInfo;
 
+  const sendAct = (bodyId: string, message: ActMessage): SendActResult => {
+    const holder = registry.holder(bodyId);
+    if (!holder) return 'not_sent';
+    const connection = live.get(holder.connectionId);
+    if (!connection || connection.closing || connection.record.closed) return 'not_sent';
+    if (connection.socket.readyState !== WebSocket.OPEN) return 'not_sent';
+    if (!canSend(holder.snapshot)) return 'not_sent';
+    const effects = registry.apply(holder, { type: 'actionSent', actionId: message.actionId });
+    if (effects.some((effect) => effect.type === 'actionNotAllowed')) return 'not_sent';
+    if (!openActionIds(holder.snapshot).includes(message.actionId)) return 'not_sent';
+    try {
+      connection.socket.send(JSON.stringify(message));
+      return 'sent';
+    } catch (error) {
+      report(error);
+      return 'unknown';
+    }
+  };
+
   return {
     host: HOST,
     port: address.port,
+    sendAct,
     async close() {
       if (closed) return;
       closed = true;
@@ -542,7 +713,10 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
           report(error);
         }
         clearConnectionTimers(connection);
-        if (!connection.record.closed) finishDisconnect(connection);
+        if (!connection.record.closed) {
+          notifyDisconnect(connection);
+          finishDisconnect(connection);
+        }
       }
       for (const socket of [...sockets]) {
         clearRequestTimer(socket);

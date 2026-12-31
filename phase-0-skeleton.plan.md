@@ -40,7 +40,7 @@ todos:
     status: completed
   - id: t13-server-messages
     content: "Task 13: Server - message routing and progress limit"
-    status: pending
+    status: completed
   - id: t14-policy
     content: "Task 14: Cedar permission check"
     status: pending
@@ -224,7 +224,7 @@ stateDiagram-v2
 
 - **Body disconnects mid-action.** Sent actions become `unknown` and unsent ones `stopped`. The body aborts what is running and clears its queue. Nothing replays on reconnect. Tests: 19, 25, 27.
 - **Result arrives twice.** The first counts. If the body receives the same `actionId` twice, it does not run it again, and resends the stored result if it has one. Tests: 15, 17, 22, 27.
-- **Result from the wrong body.** Logged and ignored. Tests: 13, 27.
+- **Result from the wrong body.** The server reports it. The dispatcher logs and ignores it. Tests: 17, 27.
 - **Action expires in transit.** The body checks expiry on arrival, while queued and while running, and returns code `expired`. Tests: 17, 22, 27.
 - **Body's clock is wrong.** It corrects for the measured difference. With no measurement, or one older than 15 seconds, it refuses the action. Tests: 23, 26.
 - **An old brain appears.** The body disconnects from any brain with a lower number than the highest it has accepted. Tests: 23, 26.
@@ -327,10 +327,10 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** a body opens only after its first `ping`; anything but `hello` first closes the connection; a wrong protocol version is logged and closed; browser origins are refused; a dead first connection is dropped so the next try succeeds.
 - **Depends on:** 6, 9, 10, 11
 
-### 13. Server: messages
+### 13. Server: messages (done)
 - **Goal:** pass results, `user_stop` and disconnects to the dispatcher by direct callback. Publish `progress` within a limit of 20 a second per body, and drop the rest.
 - **Files:** `apps/brain/src/server/server.ts`, `apps/brain/src/server/progress-limit.ts`, `apps/brain/test/messages.test.ts`
-- **Test:** a malformed `user_stop` still stops; invalid messages are logged without content and dropped; `progress` for a finished action or another body's action is ignored; results are still handled during a flood; a body that keeps sending invalid messages is disconnected.
+- **Test:** a malformed `user_stop` still stops; invalid messages are logged without content and dropped; `progress` for a finished action or another body's action is ignored; results are still handled during a flood; a body that keeps sending invalid messages is disconnected; a wrong-body result arrives on `onResult` marked not open.
 - **Depends on:** 12
 
 ### 14. Permission check
@@ -356,7 +356,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Goal:** the single path for actions. It feeds events to the action machine and runs the effects. It logs, then publishes.
 - **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/actions/args.ts`, `apps/brain/test/dispatcher.test.ts`, `apps/brain/test/log-failure.test.ts`
 - **Test:** with a fake body link and fake clock:
-  - success, ended run, unknown capability, bad arguments, no policy, needs approval, already expired, late and duplicate results
+  - success, ended run, unknown capability, bad arguments, no policy, needs approval, already expired, late and duplicate results, wrong-body results logged and ignored
   - a failed log write sends nothing, blocks later requests, and clears once writing works again
   - a subscriber that throws, rejects or never finishes does not change an outcome
 - **Depends on:** 13, 14, 15, 16
