@@ -10,10 +10,10 @@ todos:
     status: pending
   - id: t03-license-ci
     content: "Task 3: License and CI"
-    status: pending
+    status: completed
   - id: t04-platform-checks
     content: "Task 4: Test first - Cedar, SQLite lock and Zod on all three platforms"
-    status: pending
+    status: completed
   - id: t05-protocol-messages
     content: "Task 5: Protocol message schemas"
     status: completed
@@ -259,13 +259,13 @@ Skip whatever is already done.
 - **Test:** all three commands pass; temporary files that break each lint rule fail, and are then removed. `pnpm test` may pass with no tests until task 4.
 - **Depends on:** 1
 
-### 3. License and CI
+### 3. License and CI (done)
 - **Goal:** add the Apache 2.0 license, since the repo is already public without one. Run typecheck, lint and tests on GitHub for Windows x64, Linux ARM64 and macOS.
 - **Files:** `LICENSE`, `.github/workflows/ci.yml`
 - **Test:** all three jobs pass on GitHub. This needs a push, so ask first. A macOS job cancelled because GitHub had no machine may be replaced by a passing run on a real Mac at the same commit. A failed macOS job never may.
 - **Depends on:** 2
 
-### 4. Test first: platform checks
+### 4. Test first: platform checks (done)
 - **Goal:** prove the riskiest pieces on Windows x64, Linux ARM64 and macOS before building on them. Keep the checks, so an upgrade that breaks one is caught.
 - **Files:** `checks/platform/package.json`, `checks/platform/platform.test.ts`, `checks/platform/hold-lock.mjs`, `pnpm-workspace.yaml`, `eslint.config.js`
 - **Test:**
@@ -275,7 +275,7 @@ Skip whatever is already done.
   - from now on, `pnpm test` fails if it finds no tests
 - **Depends on:** 3. If any platform fails, stop and update PLAN.md first.
 
-These checks already passed on Linux x64 with Node 24.22.3 on December 30, 2026. Windows, Linux ARM64 and macOS are still unproven.
+These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798. Linux x64 had already passed on December 30, 2026.
 
 ### 5. Protocol messages (done)
 - **Goal:** Zod schemas and inferred types for every message in PLAN.md, including `ping`, `pong`, `welcome` and `progress`.
