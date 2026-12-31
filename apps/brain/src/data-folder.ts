@@ -29,6 +29,8 @@ const DATABASE = 'brain.db';
 const TEMPORARY = 'brain.db-new';
 /** All that an interrupted first start can leave behind. */
 const FIRST_START_LEFTOVERS = new Set([LOCK, `${LOCK}-journal`, TEMPORARY]);
+/** Desktop clutter that does not make a folder count as used. */
+const SYSTEM_FILES = new Set(['.ds_store', 'desktop.ini', 'thumbs.db']);
 /** SQLite would apply or delete these on opening, which would change the files. */
 const SIDE_FILES = ['-journal', '-wal', '-shm'].map((suffix) => DATABASE + suffix);
 
@@ -299,7 +301,8 @@ function inspect(place: Place, entries: string[]): void {
 /** Decides from the listing whether brain.db exists (true) or may be created (false). */
 function hasDatabase(place: Place, entries: string[]): boolean {
   if (entries.includes(DATABASE)) return true;
-  if (entries.every((name) => FIRST_START_LEFTOVERS.has(name))) return false;
+  const relevant = entries.filter((name) => !SYSTEM_FILES.has(name.toLowerCase()));
+  if (relevant.every((name) => FIRST_START_LEFTOVERS.has(name))) return false;
   throw new DataFolderError(
     'missing_database',
     `The data folder "${place.given}" has other files but no ${DATABASE}. A new brain starts only in a new or empty folder. ${UNTOUCHED}`,

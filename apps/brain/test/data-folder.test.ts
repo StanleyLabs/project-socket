@@ -225,6 +225,28 @@ describe('interrupted first start', () => {
     expect(refusalHere().code).toBe('missing_database');
     expect(snapshot()).toEqual(before);
   });
+
+  it.each(['.DS_Store', 'desktop.ini', 'Thumbs.db'])('treats a folder holding only %s as new', (name) => {
+    writeFileSync(file(name), 'system');
+    const folder = openHere();
+    expect(folder.brainNumber).toBe(1);
+    folder.close();
+    expect(existsSync(file('brain.db'))).toBe(true);
+    expect(readFileSync(file(name), 'utf8')).toBe('system');
+  });
+
+  it('treats a folder holding only the three system files as new', () => {
+    for (const name of ['.DS_Store', 'desktop.ini', 'Thumbs.db']) writeFileSync(file(name), 'system');
+    expect(openHere().brainNumber).toBe(1);
+  });
+
+  it('still refuses when a system file sits beside another file', () => {
+    writeFileSync(file('.DS_Store'), 'system');
+    writeFileSync(file('notes.txt'), 'mine');
+    const before = snapshot();
+    expect(refusalHere().code).toBe('missing_database');
+    expect(snapshot()).toEqual(before);
+  });
 });
 
 describe('lock between processes', () => {

@@ -594,7 +594,7 @@ These three ideas are inspired by [BUADive](https://github.com/AliSharjeell/BUAD
 
 **Test first:** save sample facts in SQLite, then ask about them in different words. Set the pass mark before running it. Add Qdrant only if this fails.
 
-**Build:** long-term memory, start on boot, backups, and a one-command move of the brain to another computer. Raising the brain number writes to `brain.db` while it is in use, so a crash then must recover by itself instead of refusing to start.
+**Build:** long-term memory, start on boot, backups, and a one-command move of the brain to another computer. Raising the brain number writes to `brain.db` while it is in use, so a crash then must recover by itself instead of refusing to start. Backups must use the held connection or a separate process, and must be tested by starting a second brain straight after a backup.
 
 **Done when:**
 
@@ -603,6 +603,7 @@ These three ideas are inspired by [BUADive](https://github.com/AliSharjeell/BUAD
 - From there, he completes an approved task on your PC.
 - With the PC off, he says he cannot reach it and keeps talking.
 - After the move, the old copy refuses to start. If it is forced to run from a backup, every body refuses it.
+- A backup taken while he is running leaves the lock in place, confirmed by starting a second brain straight after the backup.
 
 ### Phase 5: Simulated robot
 
