@@ -1,0 +1,527 @@
+// WebSocket adapter for body connections. This is the only brain file that
+// imports `ws`. It runs connection-machine effects and timers; it never
+// changes a body's state except by sending an event to the machine.
+import { createServer, type Server as HttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import { PROTOCOL_VERSION, decodeBodyToBrain } from 'protocol';
+import type { BrainClock } from '../clock.ts';
+import type { EventBus } from '../events/bus.ts';
+import type { NewLogEntry } from '../log/action-log.ts';
+import { bodyState, createBodyRegistry, type BodyRecord } from './bodies.ts';
+
+export const HELLO_TIMEOUT_MS = 5_000;
+export const PING_TIMEOUT_MS = 5_000;
+export const LIVENESS_TIMEOUT_MS = 5_000;
+export const DUPLICATE_PING_WAIT_MS = 1_000;
+export const CLOSE_FORCE_MS = 1_000;
+export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+export const HANDSHAKE_LOG_LIMIT = 10;
+export const HANDSHAKE_LOG_WINDOW_MS = 60_000;
+export const MAX_PENDING_DISCONNECTS = 100;
+
+const HOST = '127.0.0.1';
+
+export type TimerHandle = number | object;
+
+export type ServerTimers = {
+  setTimeout(callback: () => void, ms: number): TimerHandle;
+  clearTimeout(handle: TimerHandle): void;
+};
+
+export type BodyLog = {
+  append(entry: NewLogEntry): unknown;
+};
+
+export type BodyServer = {
+  readonly host: string;
+  readonly port: number;
+  close(): Promise<void>;
+};
+
+export type BodyServerOptions = {
+  port: number;
+  brainNumber: number;
+  clock: BrainClock;
+  timers: ServerTimers;
+  log: BodyLog;
+  bus: EventBus;
+  onError: (error: unknown) => void;
+};
+
+type LiveConnection = {
+  record: BodyRecord;
+  socket: WebSocket;
+  helloTimer: TimerHandle | undefined;
+  pingTimer: TimerHandle | undefined;
+  livenessTimer: TimerHandle | undefined;
+  duplicateTimer: TimerHandle | undefined;
+  forceCloseTimer: TimerHandle | undefined;
+  closing: boolean;
+};
+
+type PendingDisconnect = {
+  bodyId: string;
+};
+
+function rawText(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
+function closeReason(reason: string): string {
+  return reason.length <= 123 ? reason : reason.slice(0, 123);
+}
+
+function withSkip(detail: string, skipped: number): string {
+  const text = skipped > 0 ? `${detail} skipped=${skipped}` : detail;
+  return text.length <= 500 ? text : text.slice(0, 500);
+}
+
+/** Starts the body WebSocket server on 127.0.0.1. Port 0 picks a free port. */
+export async function startBodyServer(options: BodyServerOptions): Promise<BodyServer> {
+  const registry = createBodyRegistry();
+  const live = new Map<number, LiveConnection>();
+  const pendingDisconnects: PendingDisconnect[] = [];
+  const handshakeLogTimes: number[] = [];
+  let skippedHandshakeLogs = 0;
+  let closed = false;
+
+  const report = (error: unknown) => {
+    try {
+      options.onError(error);
+    } catch {
+      // An error callback must not crash the brain.
+    }
+  };
+
+  const clearTimer = (handle: TimerHandle | undefined) => {
+    if (handle !== undefined) options.timers.clearTimeout(handle);
+  };
+
+  const writeLog = (entry: NewLogEntry): boolean => {
+    flushPendingDisconnects();
+    try {
+      options.log.append(entry);
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    }
+  };
+
+  const publishDisconnected = (bodyId: string) => {
+    try {
+      options.bus.publish('bodyDisconnected', { bodyId });
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const flushPendingDisconnects = () => {
+    while (pendingDisconnects.length > 0) {
+      const next = pendingDisconnects[0];
+      if (!next) return;
+      try {
+        options.log.append({ kind: 'body_disconnected', bodyId: next.bodyId });
+      } catch (error) {
+        report(error);
+        return;
+      }
+      pendingDisconnects.shift();
+      publishDisconnected(next.bodyId);
+    }
+  };
+
+  const pruneHandshakeLogs = (now: number) => {
+    while (handshakeLogTimes.length > 0 && now - handshakeLogTimes[0]! >= HANDSHAKE_LOG_WINDOW_MS) {
+      handshakeLogTimes.shift();
+    }
+  };
+
+  const writeHandshakeLog = (entry: NewLogEntry) => {
+    const now = options.clock.now();
+    pruneHandshakeLogs(now);
+    if (handshakeLogTimes.length >= HANDSHAKE_LOG_LIMIT) {
+      skippedHandshakeLogs += 1;
+      return;
+    }
+    const detail = withSkip(entry.detail ?? '', skippedHandshakeLogs);
+    const written = writeLog({ ...entry, detail: detail === '' ? undefined : detail });
+    if (!written) return;
+    handshakeLogTimes.push(now);
+    skippedHandshakeLogs = 0;
+  };
+
+  const sendJson = (socket: WebSocket, message: unknown) => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify(message));
+  };
+
+  const clearConnectionTimers = (connection: LiveConnection) => {
+    clearTimer(connection.helloTimer);
+    clearTimer(connection.pingTimer);
+    clearTimer(connection.livenessTimer);
+    clearTimer(connection.duplicateTimer);
+    clearTimer(connection.forceCloseTimer);
+    connection.helloTimer = undefined;
+    connection.pingTimer = undefined;
+    connection.livenessTimer = undefined;
+    connection.duplicateTimer = undefined;
+    connection.forceCloseTimer = undefined;
+  };
+
+  const finishDisconnect = (connection: LiveConnection) => {
+    const { record } = connection;
+    if (record.published) {
+      const saved = writeLog({ kind: 'body_disconnected', bodyId: record.bodyId ?? undefined });
+      if (saved) {
+        publishDisconnected(record.bodyId ?? '');
+      } else if (record.bodyId) {
+        if (pendingDisconnects.length >= MAX_PENDING_DISCONNECTS) {
+          report(new Error('Too many unsaved body disconnects'));
+        } else {
+          pendingDisconnects.push({ bodyId: record.bodyId });
+        }
+      }
+      record.published = false;
+    }
+    registry.release(record);
+    live.delete(record.connectionId);
+  };
+
+  const closeConnection = (connection: LiveConnection, reason: string) => {
+    if (connection.closing) return;
+    connection.closing = true;
+    clearTimer(connection.helloTimer);
+    clearTimer(connection.pingTimer);
+    clearTimer(connection.livenessTimer);
+    clearTimer(connection.duplicateTimer);
+    connection.helloTimer = undefined;
+    connection.pingTimer = undefined;
+    connection.livenessTimer = undefined;
+    connection.duplicateTimer = undefined;
+
+    if (bodyState(connection.record) !== 'closed') {
+      registry.apply(connection.record, { type: 'disconnect' });
+    }
+
+    try {
+      if (connection.socket.readyState === WebSocket.OPEN || connection.socket.readyState === WebSocket.CONNECTING) {
+        connection.socket.close(1008, closeReason(reason));
+      }
+    } catch (error) {
+      report(error);
+    }
+
+    connection.forceCloseTimer = options.timers.setTimeout(() => {
+      connection.forceCloseTimer = undefined;
+      try {
+        connection.socket.terminate();
+      } catch (error) {
+        report(error);
+      }
+    }, CLOSE_FORCE_MS);
+  };
+
+  const runEffects = (connection: LiveConnection, effects: ReturnType<typeof registry.apply>, reason: string) => {
+    for (const effect of effects) {
+      switch (effect.type) {
+        case 'welcome':
+          sendJson(connection.socket, { t: 'welcome', brainNumber: options.brainNumber });
+          break;
+        case 'pong':
+          sendJson(connection.socket, { t: 'pong', id: effect.id, brainTime: effect.brainTime });
+          break;
+        case 'close':
+          closeConnection(connection, reason);
+          break;
+        case 'unexpectedMessage':
+        case 'actionNotAllowed':
+        case 'stop':
+          break;
+        default:
+          break;
+      }
+    }
+  };
+
+  const startLiveness = (connection: LiveConnection) => {
+    clearTimer(connection.livenessTimer);
+    connection.livenessTimer = options.timers.setTimeout(() => {
+      connection.livenessTimer = undefined;
+      if (connection.closing) return;
+      const effects = registry.apply(connection.record, {
+        type: 'livenessMissed',
+        brainTime: options.clock.now(),
+      });
+      runEffects(connection, effects, 'liveness missed');
+    }, LIVENESS_TIMEOUT_MS);
+  };
+
+  const markOpen = (connection: LiveConnection) => {
+    const hello = connection.record.hello;
+    if (!hello) return;
+    const saved = writeLog({ kind: 'body_connected', bodyId: hello.bodyId });
+    if (!saved) return;
+    connection.record.published = true;
+    try {
+      options.bus.publish('bodyConnected', {
+        bodyId: hello.bodyId,
+        kind: hello.kind,
+        capabilities: hello.capabilities,
+      });
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const checkDuplicate = (first: LiveConnection) => {
+    if (first.closing) return;
+    clearTimer(first.duplicateTimer);
+    let answered = false;
+    const onPong = () => {
+      answered = true;
+      first.socket.off('pong', onPong);
+      clearTimer(first.duplicateTimer);
+      first.duplicateTimer = undefined;
+    };
+    first.socket.on('pong', onPong);
+    try {
+      first.socket.ping();
+    } catch (error) {
+      report(error);
+    }
+    first.duplicateTimer = options.timers.setTimeout(() => {
+      first.duplicateTimer = undefined;
+      first.socket.off('pong', onPong);
+      if (!answered && !first.closing) closeConnection(first, 'duplicate body check failed');
+    }, DUPLICATE_PING_WAIT_MS);
+  };
+
+  const handleFirstMessage = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
+    if (isBinary) {
+      writeHandshakeLog({ kind: 'bad_hello', detail: 'paths=(root) size=0' });
+      const effects = registry.apply(connection.record, { type: 'badHello' });
+      runEffects(connection, effects, 'bad hello');
+      return;
+    }
+    const text = rawText(data);
+    const decoded = decodeBodyToBrain(text);
+    if (!decoded.ok || decoded.message.t !== 'hello') {
+      const size = decoded.ok ? Buffer.byteLength(text, 'utf8') : decoded.error.size;
+      const paths = decoded.ok ? 't' : decoded.error.paths.join(',') || '(root)';
+      writeHandshakeLog({
+        kind: 'bad_hello',
+        detail: `paths=${paths} size=${size}`,
+      });
+      const effects = registry.apply(connection.record, { type: 'badHello' });
+      runEffects(connection, effects, 'bad hello');
+      return;
+    }
+
+    const hello = decoded.message;
+    if (hello.protocolVersion !== PROTOCOL_VERSION) {
+      writeHandshakeLog({
+        kind: 'protocol_mismatch',
+        bodyId: hello.bodyId,
+        detail: `protocolVersion ${hello.protocolVersion}`,
+      });
+      const effects = registry.apply(connection.record, { type: 'badHello' });
+      runEffects(connection, effects, 'protocol version mismatch');
+      return;
+    }
+
+    const claimed = registry.claim(connection.record, {
+      bodyId: hello.bodyId,
+      kind: hello.kind,
+      capabilities: hello.capabilities,
+    });
+    if (claimed === 'stale') return;
+    if (claimed === 'duplicate') {
+      writeHandshakeLog({
+        kind: 'duplicate_body',
+        bodyId: hello.bodyId,
+        detail: 'bodyId already connected',
+      });
+      closeConnection(connection, 'bodyId already connected');
+      const holder = registry.holder(hello.bodyId);
+      const first = holder ? live.get(holder.connectionId) : undefined;
+      if (first) checkDuplicate(first);
+      return;
+    }
+
+    clearTimer(connection.helloTimer);
+    connection.helloTimer = undefined;
+    const effects = registry.apply(connection.record, { type: 'hello' });
+    runEffects(connection, effects, 'bad hello');
+    connection.pingTimer = options.timers.setTimeout(() => {
+      connection.pingTimer = undefined;
+      if (connection.closing) return;
+      const timeoutEffects = registry.apply(connection.record, {
+        type: 'pingTimeout',
+        brainTime: options.clock.now(),
+      });
+      runEffects(connection, timeoutEffects, 'ping timeout');
+    }, PING_TIMEOUT_MS);
+  };
+
+  const handleLaterMessage = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
+    if (isBinary) {
+      closeConnection(connection, 'binary messages are not allowed');
+      return;
+    }
+    const decoded = decodeBodyToBrain(rawText(data));
+    if (!decoded.ok) {
+      // Invalid messages after hello are dropped until task 13 logs them.
+      return;
+    }
+    const message = decoded.message;
+    if (message.t === 'ping') {
+      const before = bodyState(connection.record);
+      const effects = registry.apply(connection.record, {
+        type: 'ping',
+        id: message.id,
+        brainTime: options.clock.now(),
+      });
+      runEffects(connection, effects, 'bad hello');
+      if (before === 'awaitingPing' && bodyState(connection.record) === 'open') {
+        clearTimer(connection.pingTimer);
+        connection.pingTimer = undefined;
+        markOpen(connection);
+        startLiveness(connection);
+      } else if (bodyState(connection.record) === 'open' || bodyState(connection.record) === 'stopping' || bodyState(connection.record) === 'held') {
+        startLiveness(connection);
+      }
+      return;
+    }
+    if (message.t === 'hello') {
+      const effects = registry.apply(connection.record, { type: 'hello' });
+      runEffects(connection, effects, 'unexpected hello');
+      return;
+    }
+    // Task 13 will route results and user_stop. Nothing can send an action yet,
+    // so dropping result, user_stop, progress and observe is safe for now.
+  };
+
+  const onConnection = (socket: WebSocket) => {
+    if (closed) {
+      socket.terminate();
+      return;
+    }
+    const record = registry.add();
+    const connection: LiveConnection = {
+      record,
+      socket,
+      helloTimer: undefined,
+      pingTimer: undefined,
+      livenessTimer: undefined,
+      duplicateTimer: undefined,
+      forceCloseTimer: undefined,
+      closing: false,
+    };
+    live.set(record.connectionId, connection);
+
+    connection.helloTimer = options.timers.setTimeout(() => {
+      connection.helloTimer = undefined;
+      if (connection.closing) return;
+      const effects = registry.apply(record, { type: 'helloTimeout', brainTime: options.clock.now() });
+      runEffects(connection, effects, 'hello timeout');
+    }, HELLO_TIMEOUT_MS);
+
+    socket.on('message', (data, isBinary) => {
+      try {
+        if (connection.closing || record.closed) return;
+        if (bodyState(record) === 'awaitingHello') handleFirstMessage(connection, data, isBinary);
+        else handleLaterMessage(connection, data, isBinary);
+      } catch (error) {
+        report(error);
+        closeConnection(connection, 'connection error');
+      }
+    });
+
+    socket.on('close', () => {
+      try {
+        clearConnectionTimers(connection);
+        if (!record.closed) {
+          if (bodyState(record) !== 'closed') registry.apply(record, { type: 'disconnect' });
+          finishDisconnect(connection);
+        }
+      } catch (error) {
+        report(error);
+      }
+    });
+
+    socket.on('error', (error) => {
+      report(error);
+      try {
+        closeConnection(connection, 'socket error');
+      } catch (closeError) {
+        report(closeError);
+      }
+    });
+  };
+
+  const httpServer: HttpServer = createServer((_request, response) => {
+    response.writeHead(404);
+    response.end();
+  });
+
+  const wss = new WebSocketServer({
+    server: httpServer,
+    perMessageDeflate: false,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
+    verifyClient: (info, done) => {
+      if (Object.hasOwn(info.req.headers, 'origin')) {
+        done(false, 403, 'Origin refused');
+        return;
+      }
+      done(true);
+    },
+  });
+
+  wss.on('connection', onConnection);
+  wss.on('error', report);
+  httpServer.on('error', report);
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(options.port, HOST, () => {
+      httpServer.off('error', reject);
+      resolve();
+    });
+  });
+
+  const address = httpServer.address() as AddressInfo;
+
+  return {
+    host: HOST,
+    port: address.port,
+    async close() {
+      if (closed) return;
+      closed = true;
+      flushPendingDisconnects();
+      for (const connection of [...live.values()]) {
+        closeConnection(connection, 'server closing');
+        try {
+          connection.socket.terminate();
+        } catch (error) {
+          report(error);
+        }
+        clearConnectionTimers(connection);
+        if (!connection.record.closed) finishDisconnect(connection);
+      }
+      await new Promise<void>((resolve) => {
+        wss.close(() => resolve());
+      });
+      await new Promise<void>((resolve, reject) => {
+        httpServer.close((error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    },
+  };
+}

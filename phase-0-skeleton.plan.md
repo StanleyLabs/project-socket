@@ -37,7 +37,7 @@ todos:
     status: completed
   - id: t12-server-handshake
     content: "Task 12: Server - handshake, liveness and duplicate bodies"
-    status: pending
+    status: completed
   - id: t13-server-messages
     content: "Task 13: Server - message routing and progress limit"
     status: pending
@@ -321,7 +321,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** every event in every state, generated from the full list, including a second stop while `stopping` or `held`, and confirmation arriving after `held`.
 - **Depends on:** 8
 
-### 12. Server: handshake
+### 12. Server: handshake (done)
 - **Goal:** listen on 127.0.0.1 only. Run `hello`, `welcome`, `ping` and `pong`, track each body with the connection machine, and detect dead connections. If a `bodyId` is already connected, keep the first, refuse the second with a clear reason, and check the first at once, dropping it if it does not answer within 1 second. Each WebSocket connection refuses anything over 1 MB and closes.
 - **Files:** `apps/brain/src/server/server.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/test/handshake.test.ts`, `apps/brain/test/duplicate-body.test.ts`
 - **Test:** a body opens only after its first `ping`; anything but `hello` first closes the connection; a wrong protocol version is logged and closed; browser origins are refused; a dead first connection is dropped so the next try succeeds.
