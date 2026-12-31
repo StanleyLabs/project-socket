@@ -28,7 +28,7 @@ todos:
     status: completed
   - id: t09-clock-log
     content: "Task 9: Brain clock and action log"
-    status: pending
+    status: completed
   - id: t10-event-bus
     content: "Task 10: Typed event bus"
     status: pending
@@ -301,7 +301,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** a missing `DATA_DIR` stops startup; a second process is refused at once with a clear message and changes no files; the lock is released after a crash; the number survives a restart. On Linux and macOS, a second process is still refused after `lock.db` is deleted. After 50 force-quits at random moments, including during the very first start, the next brain starts by itself with the right number. Leftover `-journal`, `-wal` and `-shm` files are refused only beside `brain.db` and `lock.db`.
 - **Depends on:** 4
 
-### 9. Brain clock and action log
+### 9. Brain clock and action log (done)
 - **Goal:** the single brain clock, and an append-only event log at `DATA_DIR/actions.db`. Leftovers beside `actions.db`, such as `actions.db-journal`, are normal after a crash, and this task must recover from them.
 - **Files:** `apps/brain/src/clock.ts`, `apps/brain/src/log/action-log.ts`, `apps/brain/test/clock.test.ts`, `apps/brain/test/action-log.test.ts`
 - **Test:** changing the system time does not move the brain clock; entries survive reopening; actions sent but unfinished before a restart become `unknown`; a locked log fails immediately; leftover `actions.db-journal`, `-wal` and `-shm` files are recovered.
