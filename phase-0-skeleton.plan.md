@@ -34,7 +34,7 @@ todos:
     status: completed
   - id: t11-connection-machine
     content: "Task 11: Body connection state machine"
-    status: pending
+    status: completed
   - id: t12-server-handshake
     content: "Task 12: Server - handshake, liveness and duplicate bodies"
     status: pending
@@ -313,7 +313,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** a subscriber that throws, rejects or never finishes does not affect the publisher or another subscriber; events arrive in order; unsubscribing works; a subscriber cannot change the data others receive.
 - **Depends on:** 8
 
-### 11. Connection machine
+### 11. Connection machine (done)
 - **Goal:** the body connection lifecycle as a pure machine.
 - **Files:** `apps/brain/src/server/connection.machine.ts`, `apps/brain/test/connection.machine.test.ts`
 - **Test:** every event in every state, generated from the full list, including a second stop while `stopping` or `held`, and confirmation arriving after `held`.
