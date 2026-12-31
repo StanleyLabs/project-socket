@@ -629,18 +629,45 @@ describe('close, identity and isolation', () => {
     const first = await connectClient(harness!.url());
     await openBody(first);
     first.close();
-    await waitFor(() => harness!.disconnected.length === 1, 'first disconnect');
+    await expectClosed(first);
 
-    const second = await connectClient(harness!.url());
-    await openBody(second, 'body-1', 2);
+    let second: WebSocket | undefined;
+    const started = Date.now();
+    while (Date.now() - started < 2_000) {
+      const candidate = await connectClient(harness!.url());
+      const welcome = nextJson(candidate);
+      candidate.send(JSON.stringify(hello('body-1')));
+      try {
+        const message = await Promise.race([
+          welcome,
+          expectClosed(candidate).then(() => {
+            throw new Error('refused');
+          }),
+        ]);
+        if (message.t === 'welcome') {
+          second = candidate;
+          break;
+        }
+      } catch {
+        // The old bodyId can still be held until the first close finishes.
+      }
+    }
+    expect(second).toBeDefined();
+    const pongOpen = nextJson(second!);
+    second!.send(JSON.stringify({ t: 'ping', id: 2 }));
+    expect((await pongOpen).t).toBe('pong');
+    await waitFor(() => harness!.connected.length === 2, 'second bodyConnected');
+
     harness!.advance(CLOSE_FORCE_MS);
     await sleep(40);
-    expect(second.readyState).toBe(WebSocket.OPEN);
-    const pong = nextJson(second);
-    second.send(JSON.stringify({ t: 'ping', id: 3 }));
+    expect(second!.readyState).toBe(WebSocket.OPEN);
+    const pong = nextJson(second!);
+    second!.send(JSON.stringify({ t: 'ping', id: 3 }));
     expect((await pong).t).toBe('pong');
-    expect(harness!.connected).toHaveLength(2);
-    expect(harness!.disconnected).toHaveLength(1);
+    harness!.advance(LIVENESS_TIMEOUT_MS - 1);
+    await sleep(40);
+    expect(second!.readyState).toBe(WebSocket.OPEN);
+    expect(harness!.disconnected.filter((event) => event.bodyId === 'body-1')).toHaveLength(1);
   });
 
   it('keeps other bodies working when one connection is bad', async () => {
@@ -773,7 +800,11 @@ describe('log failure and rate limits', () => {
       socket.close();
       await expectClosed(socket);
     }
-    await waitFor(() => errors.length > 0, 'pending disconnect overflow');
+    await waitFor(
+      () => errors.some((error) => error instanceof Error && error.message === 'Too many unsaved body disconnects'),
+      'pending disconnect overflow',
+    );
+    expect(disconnected.filter((bodyId) => bodyId.startsWith('overflow-'))).toEqual([]);
   });
 
   it('writes at most 10 handshake refusal logs a minute, then records how many were skipped', async () => {
@@ -798,17 +829,24 @@ describe('log failure and rate limits', () => {
 
 describe('shutdown and leftovers', () => {
   it('leaves nothing behind after 100 quick connects and disconnects', async () => {
+    const sockets: WebSocket[] = [];
     for (let index = 0; index < 100; index += 1) {
       const socket = await connectClient(harness!.url());
+      sockets.push(socket);
       await openBody(socket, `body-${index}`);
       socket.close();
       await expectClosed(socket);
     }
     await waitFor(() => harness!.disconnected.length === 100, '100 disconnects');
+    expect(sockets.every((socket) => socket.readyState === WebSocket.CLOSED)).toBe(true);
+    expect(harness!.connected).toHaveLength(100);
+    expect(harness!.disconnected).toHaveLength(100);
     expect(harness!.timers.pendingCount()).toBe(0);
-    const socket = await connectClient(harness!.url());
-    await openBody(socket, 'after-100');
-    expect(socket.readyState).toBe(WebSocket.OPEN);
+
+    const reused = await connectClient(harness!.url());
+    await openBody(reused, 'body-0');
+    expect(reused.readyState).toBe(WebSocket.OPEN);
+    expect(harness!.log.entries().filter((entry) => entry.kind === 'duplicate_body')).toEqual([]);
   });
 
   it('stops listening, closes every body, clears every timer and lets the process exit', async () => {
