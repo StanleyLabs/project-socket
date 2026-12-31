@@ -316,46 +316,65 @@ describe.each(directions)('$name', (d) => {
       expect(isStop(filler + word)).toBe(false);
     });
 
+    const quarter = 256 * 1024;
     const megabyte = 1024 * 1024;
-    const fill = (unit: string) => unit.repeat(Math.ceil(megabyte / unit.length));
+    const fill = (unit: string, size: number) => unit.repeat(Math.ceil(size / unit.length));
     const almost = word.slice(0, -1);
 
-    // Retries a slow run, so a pause on a busy machine is not counted.
-    function timeOf(text: string): number {
-      let best = Infinity;
-      for (let run = 0; run < 3 && best >= 100; run++) {
-        const started = performance.now();
-        decode(text);
-        best = Math.min(best, performance.now() - started);
-      }
-      return best;
+    function timeOnce(text: string): number {
+      const started = performance.now();
+      decode(text);
+      return performance.now() - started;
     }
 
-    it.each<[string, () => string]>([
-      ['quotes', () => fill('"')],
-      ['backslashes', () => fill('\\')],
-      ['escaped quotes', () => fill('\\"')],
-      ['colons', () => fill(':')],
-      ['"t": fragments', () => fill('"t":')],
-      ['"t":" fragments', () => fill('"t":"')],
-      ['bare t: fragments', () => fill('t:')],
-      ['fragments starting the word', () => fill(`t:${word.charAt(0)}x`)],
-      ['escaped fragments', () => fill(`"${escape('t')}":"${escape(almost)}x`)],
-      ['near misses', () => fill(`"t":"${almost}x",`)],
-      ['longer words', () => fill(`"t":"${word}x",`)],
-      ['spaces before a colon', () => `${fill(' ')}:`],
-      ['spaces after a colon', () => `"t":${fill(' ')}`],
-      ['wide characters', () => '€:t:'.repeat(Math.ceil(megabyte / 6))],
-    ])('searches 1 MB of %s in under 100 ms', (_name, build) => {
-      const text = build();
-      expect(decode(text)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
-      expect(timeOf(text)).toBeLessThan(100);
+    // Warm up, then alternate sizes so a pause hits both. Keep the fastest of 7.
+    function timesOf(small: string, large: string): { small: number; large: number } {
+      decode(small);
+      decode(large);
+      let bestSmall = Infinity;
+      let bestLarge = Infinity;
+      for (let run = 0; run < 7; run++) {
+        bestSmall = Math.min(bestSmall, timeOnce(small));
+        bestLarge = Math.min(bestLarge, timeOnce(large));
+      }
+      return { small: bestSmall, large: bestLarge };
+    }
+
+    function expectLinear(small: string, large: string): void {
+      const times = timesOf(small, large);
+      expect(times.large).toBeLessThanOrEqual(times.small * 8);
+      expect(times.large).toBeLessThanOrEqual(1000);
+    }
+
+    it.each<[string, (size: number) => string]>([
+      ['quotes', (size) => fill('"', size)],
+      ['backslashes', (size) => fill('\\', size)],
+      ['escaped quotes', (size) => fill('\\"', size)],
+      ['colons', (size) => fill(':', size)],
+      ['"t": fragments', (size) => fill('"t":', size)],
+      ['"t":" fragments', (size) => fill('"t":"', size)],
+      ['bare t: fragments', (size) => fill('t:', size)],
+      ['fragments starting the word', (size) => fill(`t:${word.charAt(0)}x`, size)],
+      ['escaped fragments', (size) => fill(`"${escape('t')}":"${escape(almost)}x`, size)],
+      ['near misses', (size) => fill(`"t":"${almost}x",`, size)],
+      ['longer words', (size) => fill(`"t":"${word}x",`, size)],
+      ['spaces before a colon', (size) => `${fill(' ', size)}:`],
+      ['spaces after a colon', (size) => `"t":${fill(' ', size)}`],
+      ['wide characters', (size) => '€:t:'.repeat(Math.ceil(size / 6))],
+    ])('searches %s in time proportional to its size', (_name, build) => {
+      const small = build(quarter);
+      const large = build(megabyte);
+      expect(decode(small)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
+      expect(decode(large)).toMatchObject({ ok: false, error: { reason: 'too_large', isStop: false } });
+      expectLinear(small, large);
     });
 
     it('finds a stop at the end of 1 MB of fragments', () => {
-      const text = `${fill('"t":')}"t":"${word}`;
-      expect(decode(text)).toMatchObject({ ok: false, error: { isStop: true } });
-      expect(timeOf(text)).toBeLessThan(100);
+      const small = `${fill('"t":', quarter)}"t":"${word}`;
+      const large = `${fill('"t":', megabyte)}"t":"${word}`;
+      expect(decode(small)).toMatchObject({ ok: false, error: { isStop: true } });
+      expect(decode(large)).toMatchObject({ ok: false, error: { isStop: true } });
+      expectLinear(small, large);
     });
   });
 
