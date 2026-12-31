@@ -16,7 +16,7 @@ Project Socket builds **one brain that can move house**. It starts on your home 
 | Voice | Python service using openWakeWord, faster-whisper, Kokoro and Pipecat | Open components that run locally and work offline |
 | Desktop | Electron, with Cua Driver for app control and Playwright MCP for the browser | Narrow tools fit behind the brain. [OpenSky](https://github.com/saadkamal/opensky) and [Freefall](https://github.com/walidboulanouar/freefall) are whole apps, about two weeks old, so use them as references |
 | Phone | Web app on your home screen, over Tailscale | Talk to him and approve actions from anywhere, with no app store |
-| Reasoning and screen control | Local model through Ollama, behind a swappable adapter | No AI bills, works offline, and your screen never leaves home |
+| Reasoning and screen control | One local model engine behind an adapter, Ollama unless the Phase 1 test picks another | No AI bills, works offline, and your screen never leaves home |
 | Getting smarter | Swap in better models by configuration, then a bigger graphics card | 8 GB limits what he can do today; the same tests show when an upgrade helps |
 | Remote access | Tailscale private network | No brain ports open to the internet |
 | Robot | Your own hardware: same brain on a Jetson, ROS 2 for the body, separate motor control | He works without the PC, and commands it when it is available |
@@ -57,7 +57,7 @@ Protocol: hello, ping, observe, progress, result, user_stop | welcome, pong, act
               |
 Brain:    Talker | Doer | Memory | Policy
               |
-Services: voice service | main model (Ollama, PC graphics card)
+Services: voice service | main model (one local model engine behind an adapter, Ollama unless the Phase 1 test picks another; PC graphics card)
           | small backup model (on the robot, later)
 ```
 
@@ -150,7 +150,7 @@ The PC version (Phases 0–4) has 7 parts built from scratch and 12 connected op
 
 | Job | Connected projects |
 | --- | --- |
-| Thinking | Vercel AI SDK, Ollama |
+| Thinking | Vercel AI SDK, one local model engine (Ollama unless the Phase 1 test picks another) |
 | Voice | Pipecat, openWakeWord, faster-whisper, Kokoro |
 | PC control | Cua Driver, Playwright MCP |
 | Permission engine | Cedar |
@@ -250,6 +250,7 @@ Every type may also have a `description`. Any other keyword, such as `$ref`, `pa
 | Needed for | Missing message | Phase |
 | --- | --- | --- |
 | Chat | Your text to the brain, and his reply back to the body | 1 |
+| Face, microphone and speaker | Which of face, microphone and speaker a body has, and which body is speaking now | 1 |
 | Images | The separate connection for screenshots, and how `observe` refers to them | 2 |
 | Activity panel on the PC and phone | The goal, group lines and upcoming steps, from the brain to the body. `progress` only travels the other way | 3 |
 | Approvals | The exact action to approve, and your answer | 3 |
@@ -345,12 +346,23 @@ Start with separate speech-to-text, model and speech stages. This keeps his voic
 - **Input:** openWakeWord trained on “Hey Socket”, then faster-whisper. Put sound-alikes such as “pocket”, “sock it” and “suck it” in the negative training clips.
 - **Output:** Kokoro, streamed sentence by sentence so he starts talking before the full answer exists.
 - **Interruptions:** your speech stops playback immediately, and only the words he actually spoke go into the conversation history.
-- **Microphones:** every microphone goes through the browser or Electron, which cancels echo and sends the audio to the voice service over WebRTC. Without echo cancellation he will interrupt himself.
+- **Microphones:** every microphone must have its echo cancelled before the voice service hears it. PCs, Macs, phones and screens do that in the browser or Electron, which then sends the audio to the voice service over WebRTC. The robot does it in its microphone array. Without echo cancellation he will interrupt himself.
 - **Connection:** the brain stays on `127.0.0.1`. The voice service is the only part that may also accept audio from other devices, and only from paired ones on your Tailscale network. It needs this because Tailscale Serve is documented for web and TCP traffic, while WebRTC audio normally uses UDP.
 - **Stop phrase:** a small detector trained on “Socket, stop” listens all the time, so stopping never waits for full transcription.
 - **Targets:** first sound within 1.2 seconds of you finishing when he is idle, or 2 seconds while a task is running; a known command starts within 2 seconds of you finishing; silence within 200 milliseconds of you interrupting.
 
 All voice parts run locally and cost nothing per minute. If replies feel slow, use a smaller model or a smaller speech model before considering new hardware.
+
+## Face and voice on every body
+
+Every body with a screen can show his face, and every body with a microphone and speaker can talk. Neither belongs to the desktop app. The face package and voice service are shared, and a new kind of body reuses them.
+
+- A body may have only some of these, such as a screen with no microphone. It says what it has when it connects.
+- It is one conversation. You can start on the PC and carry on from the phone.
+- He speaks from one body at a time: the one you last talked to. The other faces show the same mood but stay silent.
+- If several bodies hear “Hey Socket”, only one answers: the one that heard it most clearly. This applies only to bodies that listen for it, such as the PC, a Mac or spare screen with the web app open, and the robot. The phone stays tap to talk.
+- Talking to him on another body moves his voice there and ends the speech on the old one.
+- “Stop” on any body silences him and stops the work everywhere.
 
 ## Phone
 
@@ -376,15 +388,20 @@ Everything runs on your PC, with no paid AI service. An RTX 3070 is enough for c
 
 These are expectations to test, not measured results for this project.
 
-**Start by testing three models.** Test only models that accept images, because he has to read the screen. Published results disagree, so choose with your own tests. One [test on an RTX 3070](https://digialps.com/best-local-llm-8gb-16gb-vram/) measured:
+**Start by testing three models:** Qwen4-35B-A3B, Qwen3.5 4B and Gemma 4 E4B. Test only models that accept images, because he has to read the screen. Published results disagree, so choose with your own tests. One [test on an RTX 3070](https://digialps.com/best-local-llm-8gb-16gb-vram/) measured:
 
 | Model | Peak memory of 8 GB | Tokens per second | Score of 30 |
 | --- | --- | --- | --- |
 | Qwen3.5 4B | 5.3 GB | 89 | 24 |
-| Qwen3.5 9B | 7.7 GB | 53 | 23 |
+| Qwen3.5 9B (not being tested) | 7.7 GB | 53 | 23 |
 | Gemma 4 E4B | Not measured; [6.1 GB download](https://ollama.com/library/gemma4/tags) | Not measured | Not measured |
+| Qwen4-35B-A3B | Not measured | Not measured | Not measured |
 
-Gemma 4 E4B replaces Llama 3.1 8B, which accepts only text. The download is the `gemma4:e4b-it-qat` version. The tester calls those scores subjective. Other guides [pick Qwen3.5 9B](https://freakyjolly.com/best-local-llm-for-tool-calling/) for using tools on an 8 GB card. The 9B fills the card, so speech would have to run on the processor. The 4B leaves room for speech on the card too, and it passed the Windows test above, so start with it and compare the others in Phase 1.
+Gemma 4 E4B replaces Llama 3.1 8B, which accepts only text. The download is the `gemma4:e4b-it-qat` version. The tester calls those scores subjective. Other guides [pick Qwen3.5 9B](https://freakyjolly.com/best-local-llm-for-tool-calling/) for using tools on an 8 GB card. The 9B fills the card and leaves no room for speech, so it is not being tested. The 4B leaves room for speech on the card too, and it passed the Windows test above, so keep it as the fallback.
+
+Qwen4-35B-A3B is the first choice if it is fast enough and fits. It keeps most of its experts in system RAM, so it can run on an 8 GB card. Unsloth’s page says Qwen4 supports vision, so it meets the image rule. Confirm it by testing. In a first hand test in Unsloth Desktop on December 30, 2026, it gave good answers to all 11 tool-choice requests in strict JSON, and refused an on-screen scam instruction. Speed and memory were not measured, and Qwen3.5 4B was not compared.
+
+Test Qwen4-35B-A3B in Ollama and llama.cpp against Qwen3.5 4B, using Unsloth’s GGUF files where they exist: correct tool choice, strict JSON, reading the screen, time to first word, and RAM and graphics memory with the voice service running. Unsloth Desktop is for trying models by hand, not for running Socket. Socket still runs on one engine. Phase 1 tests Ollama and llama.cpp, with Basalt-Ampere optional, then picks one and drops the rest. Ollama is the default until then. Basalt-Ampere is used only if it passes the same tests and is clearly faster. The brain must reach any of them through one adapter. The Vercel AI SDK can reach Ollama, llama.cpp and Basalt-Ampere through their OpenAI-compatible APIs, so keep it.
 
 **One scheduler owns every call to the language model.** The Talker and the Doer share one graphics card, so:
 
@@ -526,13 +543,14 @@ There is no approval screen yet, so every step of the skill must be on a reviewe
 
 **Test first:** send audio from your phone on mobile data to the voice service over WebRTC, and hear a reply. Check that echo cancellation works and that a device that is not paired is refused.
 
-**Build:** the face package, the web app for PC and phone, text chat with a local model through Ollama, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. From this phase on, a Mac can use the web app.
+**Build:** the face package, the web app for PC and phone, text chat with a local model through one local model engine behind an adapter, Ollama unless the Phase 1 test picks another, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. From this phase on, a Mac can use the web app.
 
 **Done when:**
 
 - You can hold a five-minute spoken conversation in a browser.
 - The same conversation works from your phone, on home Wi-Fi and on mobile data.
 - Three local models that accept images are compared on 50 of your own commands, including some about screenshots, and the winner is recorded with its scores.
+- With the PC and a Mac both listening, “Hey Socket” gets exactly one answer, and a conversation started on the PC carries on from the phone.
 - With the PC’s internet unplugged, he still talks at the PC.
 - You can cut him off, and he answers the new question.
 - Logged times meet the idle first-sound and interruption targets.
