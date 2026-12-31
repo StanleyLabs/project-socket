@@ -927,6 +927,7 @@ describe('log failure and rate limits', () => {
 
 describe('incomplete requests', () => {
   it('drops a connection that has not finished its WebSocket request within 5 seconds', async () => {
+    const before = harness!.timers.pendingCount();
     const socket = createConnection({ host: '127.0.0.1', port: harness!.server.port });
     harness!.sockets.push(socket);
     await new Promise<void>((resolve, reject) => {
@@ -934,6 +935,7 @@ describe('incomplete requests', () => {
       socket.once('error', reject);
     });
     socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+    await waitFor(() => harness!.timers.pendingCount() > before, 'request timer');
     const closed = new Promise<void>((resolve) => {
       socket.once('close', () => resolve());
     });

@@ -24,6 +24,8 @@ export const HANDSHAKE_LOG_WINDOW_MS = 60_000;
 export const MAX_PENDING_DISCONNECTS = 100;
 export const INVALID_MESSAGE_LIMIT = 10;
 export const INVALID_MESSAGE_WINDOW_MS = 10_000;
+export const MESSAGE_QUEUE_PAUSE = 100;
+export const MESSAGE_QUEUE_RESUME = 50;
 
 const HOST = '127.0.0.1';
 
@@ -54,6 +56,7 @@ export type BodyServer = {
   readonly host: string;
   readonly port: number;
   sendAct(bodyId: string, message: ActMessage): SendActResult;
+  queuedCount(bodyId: string): number;
   close(): Promise<void>;
 };
 
@@ -73,6 +76,8 @@ export type BodyServerOptions = {
 type IncomingMessage = {
   data: RawData;
   isBinary: boolean;
+  text: string;
+  decoded: ReturnType<typeof decodeBodyToBrain>;
 };
 
 type LiveConnection = {
@@ -90,6 +95,7 @@ type LiveConnection = {
   invalidTimes: number[];
   inbox: IncomingMessage[];
   pumping: boolean;
+  paused: boolean;
 };
 
 type PendingDisconnect = {
@@ -257,7 +263,23 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     live.delete(record.connectionId);
   };
 
+  const drainInbox = (connection: LiveConnection) => {
+    while (connection.inbox.length > 0) {
+      const next = connection.inbox.shift();
+      if (!next) break;
+      try {
+        handleIncoming(connection, next);
+      } catch (error) {
+        report(error);
+      }
+    }
+    connection.pumping = false;
+    resumeIfNeeded(connection);
+  };
+
   const closeConnection = (connection: LiveConnection, reason: string) => {
+    if (connection.closing) return;
+    drainInbox(connection);
     if (connection.closing) return;
     connection.closing = true;
     clearTimer(connection.helloTimer);
@@ -393,15 +415,15 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }
   };
 
-  const handleFirstMessage = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
-    if (isBinary) {
+  const handleFirstMessage = (connection: LiveConnection, incoming: IncomingMessage) => {
+    if (incoming.isBinary) {
       writeHandshakeLog({ kind: 'bad_hello', detail: 'paths=(root) size=0' });
       const effects = registry.apply(connection.record, { type: 'badHello' });
       runEffects(connection, effects, 'bad hello');
       return;
     }
-    const text = rawText(data);
-    const decoded = decodeBodyToBrain(text);
+    const text = incoming.text;
+    const decoded = incoming.decoded;
     if (!decoded.ok || decoded.message.t !== 'hello') {
       const size = decoded.ok ? Buffer.byteLength(text, 'utf8') : decoded.error.size;
       const paths = decoded.ok ? 't' : decoded.error.paths.join(',') || '(root)';
@@ -461,13 +483,12 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }, PING_TIMEOUT_MS);
   };
 
-  const handleLaterMessage = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
-    if (isBinary) {
+  const handleLaterMessage = (connection: LiveConnection, incoming: IncomingMessage) => {
+    if (incoming.isBinary) {
       closeConnection(connection, 'binary messages are not allowed');
       return;
     }
-    const text = rawText(data);
-    const decoded = decodeBodyToBrain(text);
+    const decoded = incoming.decoded;
     if (!decoded.ok) {
       const paths = decoded.error.paths.join(',') || '(root)';
       noteInvalid(connection, paths, decoded.error.size);
@@ -535,37 +556,75 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     if (message.t === 'observe') return;
   };
 
-  const handleIncoming = (connection: LiveConnection, data: RawData, isBinary: boolean) => {
-    const text = rawText(data);
-    const decoded = decodeBodyToBrain(text);
-    if (isUserStop(decoded)) {
-      callUserStop(connection, decoded);
-      if (!connection.helloAccepted && !connection.closing && !connection.record.closed) {
-        const effects = registry.apply(connection.record, { type: 'badHello' });
-        runEffects(connection, effects, 'bad hello');
-      }
+  const handleStop = (connection: LiveConnection, decoded: ReturnType<typeof decodeBodyToBrain>) => {
+    callUserStop(connection, decoded);
+    if (!connection.helloAccepted && !connection.closing && !connection.record.closed) {
+      const effects = registry.apply(connection.record, { type: 'badHello' });
+      runEffects(connection, effects, 'bad hello');
+    }
+  };
+
+  const handleIncoming = (connection: LiveConnection, incoming: IncomingMessage) => {
+    if (isUserStop(incoming.decoded)) {
+      handleStop(connection, incoming.decoded);
       return;
     }
     if (connection.closing || connection.record.closed) return;
-    if (bodyState(connection.record) === 'awaitingHello') handleFirstMessage(connection, data, isBinary);
-    else handleLaterMessage(connection, data, isBinary);
+    if (bodyState(connection.record) === 'awaitingHello') handleFirstMessage(connection, incoming);
+    else handleLaterMessage(connection, incoming);
+  };
+
+  const resumeIfNeeded = (connection: LiveConnection) => {
+    if (!connection.paused || connection.inbox.length >= MESSAGE_QUEUE_RESUME) return;
+    connection.paused = false;
+    try {
+      connection.socket.resume();
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const drainWhilePaused = (connection: LiveConnection) => {
+    while (connection.paused && connection.inbox.length >= MESSAGE_QUEUE_RESUME) {
+      const next = connection.inbox.shift();
+      if (!next) break;
+      try {
+        handleIncoming(connection, next);
+      } catch (error) {
+        report(error);
+        closeConnection(connection, 'connection error');
+        return;
+      }
+    }
+    resumeIfNeeded(connection);
   };
 
   const pump = (connection: LiveConnection) => {
     if (connection.pumping) return;
     connection.pumping = true;
     const step = () => {
-      const next = connection.inbox.shift();
-      if (!next) {
+      if (connection.inbox.length === 0) {
         connection.pumping = false;
+        resumeIfNeeded(connection);
+        if (connection.inbox.length > 0) pump(connection);
         return;
       }
-      try {
-        handleIncoming(connection, next.data, next.isBinary);
-      } catch (error) {
-        report(error);
-        closeConnection(connection, 'connection error');
+      const handleNext = () => {
+        const next = connection.inbox.shift();
+        if (!next) return;
+        try {
+          handleIncoming(connection, next);
+        } catch (error) {
+          report(error);
+          closeConnection(connection, 'connection error');
+        }
+      };
+      if (connection.paused) {
+        while (connection.inbox.length > 0) handleNext();
+      } else {
+        handleNext();
       }
+      resumeIfNeeded(connection);
       setImmediate(step);
     };
     step();
@@ -592,6 +651,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       invalidTimes: [],
       inbox: [],
       pumping: false,
+      paused: false,
     };
     live.set(record.connectionId, connection);
 
@@ -603,12 +663,32 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     }, HELLO_TIMEOUT_MS);
 
     socket.on('message', (data, isBinary) => {
-      connection.inbox.push({ data, isBinary });
+      const text = rawText(data);
+      const decoded = decodeBodyToBrain(text);
+      if (isUserStop(decoded)) {
+        try {
+          handleStop(connection, decoded);
+        } catch (error) {
+          report(error);
+        }
+        return;
+      }
+      connection.inbox.push({ data, isBinary, text, decoded });
+      if (connection.inbox.length >= MESSAGE_QUEUE_PAUSE) {
+        connection.paused = true;
+        try {
+          connection.socket.pause();
+        } catch (error) {
+          report(error);
+        }
+      }
+      drainWhilePaused(connection);
       pump(connection);
     });
 
     socket.on('close', () => {
       try {
+        drainInbox(connection);
         clearConnectionTimers(connection);
         if (!record.closed) {
           notifyDisconnect(connection);
@@ -678,6 +758,12 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
 
   const address = httpServer.address() as AddressInfo;
 
+  const queuedCount = (bodyId: string): number => {
+    const holder = registry.holder(bodyId);
+    if (!holder) return 0;
+    return live.get(holder.connectionId)?.inbox.length ?? 0;
+  };
+
   const sendAct = (bodyId: string, message: ActMessage): SendActResult => {
     const holder = registry.holder(bodyId);
     if (!holder) return 'not_sent';
@@ -701,6 +787,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     host: HOST,
     port: address.port,
     sendAct,
+    queuedCount,
     async close() {
       if (closed) return;
       closed = true;

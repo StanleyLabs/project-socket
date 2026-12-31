@@ -45,6 +45,7 @@ type SendActResult = 'sent' | 'not_sent' | 'unknown';
 
 type MessageServer = BodyServer & {
   sendAct(bodyId: string, message: ActMessage): SendActResult;
+  queuedCount(bodyId: string): number;
 };
 
 type FakeTimers = ServerTimers & {
@@ -621,6 +622,19 @@ describe('results and sendAct', () => {
     await waitFor(() => harness!.results.length === 1, 'result after unknown send');
     expect(harness!.results[0]?.wasOpen).toBe(true);
   });
+
+  it('counts a result sent just before the body disconnects', async () => {
+    await startHarness();
+    const socket = await connectClient(harness!.url());
+    await openBody(socket);
+    await sendActAndReceive(socket, 'body-1', 'act-1');
+    socket.send(JSON.stringify({ t: 'result', actionId: 'act-1', ok: true }));
+    socket.close();
+    await waitFor(() => harness!.results.length === 1, 'result before disconnect');
+    expect(harness!.results[0]).toMatchObject({ bodyId: 'body-1', wasOpen: true, message: { actionId: 'act-1', ok: true } });
+    await waitFor(() => harness!.disconnects.length === 1, 'disconnect after result');
+    expect(harness!.order.indexOf('result:body-1:act-1:true')).toBeLessThan(harness!.order.indexOf('disconnect:body-1'));
+  });
 });
 
 describe('disconnects and callback errors', () => {
@@ -847,4 +861,89 @@ describe('flood fairness', () => {
     console.log(`slowest of 20 stops: ${slowest} ms`);
     expect(slowest).toBeLessThanOrEqual(STOP_BUDGET_MS);
   }, 30_000);
+
+  it('lets a flooding body stop itself within 1 second and keeps the queue near 100', async () => {
+    await startHarness({ realTime: true });
+    let maxQueued = 0;
+    const sampleQueue = () => {
+      if (!harness) return;
+      maxQueued = Math.max(maxQueued, harness.server.queuedCount('flood-self'));
+    };
+    const flood = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const socket = new WebSocket(${JSON.stringify(harness!.url())});
+         let pingId = 1;
+         socket.addEventListener('open', () => {
+           socket.send(JSON.stringify(${JSON.stringify(hello('flood-self'))}));
+         });
+         socket.addEventListener('message', (event) => {
+           const message = JSON.parse(String(event.data));
+           if (message.t === 'welcome') socket.send(JSON.stringify({ t: 'ping', id: pingId }));
+           if (message.t === 'pong' && message.id === 1) {
+             setInterval(() => {
+               pingId += 1;
+               if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'ping', id: pingId }));
+             }, 2000);
+             const payload = JSON.stringify({ t: 'progress', actionId: 'flood-act', label: 'Flood', state: 'active' });
+             const started = Date.now();
+             let stopped = false;
+             const sendStop = () => {
+               if (stopped || socket.readyState !== WebSocket.OPEN) return;
+               stopped = true;
+               process.stderr.write('stop\\n');
+               socket.send(JSON.stringify({ t: 'user_stop', source: 'key' }));
+             };
+             setTimeout(sendStop, 3000);
+             const pump = () => {
+               if (stopped || socket.readyState !== WebSocket.OPEN) return;
+               if (Date.now() - started >= 3000) {
+                 sendStop();
+                 return;
+               }
+               if (socket.bufferedAmount > 0) {
+                 setImmediate(pump);
+                 return;
+               }
+               for (let i = 0; i < 50; i += 1) socket.send(payload);
+               setImmediate(pump);
+             };
+             pump();
+           }
+         });`,
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    harness!.children.push(flood);
+    await waitFor(() => harness!.connected.some((event) => event.bodyId === 'flood-self'), 'flood body', 5_000);
+
+    const sampler = setInterval(sampleQueue, 5);
+    try {
+      const stopSent = new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('flood process did not send stop')), 20_000);
+        let buffered = '';
+        flood.stderr?.on('data', (chunk: Buffer) => {
+          buffered += chunk.toString('utf8');
+          if (buffered.includes('stop')) {
+            clearTimeout(timer);
+            resolve(Date.now());
+          }
+        });
+      });
+
+      const sentAt = await stopSent;
+      sampleQueue();
+      await waitFor(() => harness!.stops.some((notice) => notice.bodyId === 'flood-self'), 'flood self stop', 1_000);
+      const elapsed = Date.now() - sentAt;
+      sampleQueue();
+      console.log(`max queued during flood: ${maxQueued}`);
+      expect(elapsed).toBeLessThanOrEqual(1_000);
+      expect(harness!.stops.at(-1)).toEqual({ bodyId: 'flood-self', source: 'key', damaged: false });
+      expect(maxQueued).toBeLessThanOrEqual(200);
+    } finally {
+      clearInterval(sampler);
+    }
+  });
 });
