@@ -39,7 +39,8 @@ docs/PLAN.md needs, before planning the rest.
 - The agent's name, Socket, comes from persona.yaml. Never hard-code it.
 - In code, "socket" only ever means a network socket. Call the agent "agent".
 - All model calls go through apps/brain/src/models. No provider SDK elsewhere.
-- Models run locally through Ollama. Never add a paid AI API or its key.
+- Models run locally through one engine behind an adapter, Ollama unless
+  the Phase 1 test picks another. Never add a paid AI API or its key.
 - The model name comes from config. Never write code for one model only.
   Use only models that accept images.
 - One scheduler in apps/brain/src/models owns every language model call. The
@@ -50,8 +51,9 @@ docs/PLAN.md needs, before planning the rest.
 - The brain listens on 127.0.0.1. Remote access is only through Tailscale
   Serve, never Funnel or an open port. One exception: the voice service may
   accept WebRTC audio from paired devices on the Tailscale network only.
-- Microphone audio comes only through the browser or Electron, for echo
-  cancellation.
+- Every microphone must have its echo cancelled before the voice service
+  hears it. PCs, Macs, phones and screens do that in the browser or
+  Electron, and the robot in its microphone array.
 - Models request actions. Every action passes the one Cedar check in
   apps/brain/src/policy, whichever tool runs it. No rule means blocked.
 - Cedar judges the app, the control's name and type, and the effect. Raw
