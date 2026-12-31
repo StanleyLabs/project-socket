@@ -114,13 +114,13 @@ const expectedMatrix: Record<
     badHello: { state: 'closed', effects: [{ type: 'close' }] },
     helloTimeout: { state: 'closed', effects: [{ type: 'close' }] },
     ping: { state: 'closed', effects: [{ type: 'close' }] },
-    pingTimeout: { state: 'closed', effects: [{ type: 'close' }] },
+    pingTimeout: { state: 'awaitingHello', effects: [] },
     livenessMissed: { state: 'closed', effects: [{ type: 'close' }] },
-    actionSent: { state: 'closed', effects: [{ type: 'close' }] },
+    actionSent: { state: 'awaitingHello', effects: [{ type: 'actionNotAllowed' }] },
     result: { state: 'closed', effects: [{ type: 'close' }] },
-    overdue: { state: 'closed', effects: [{ type: 'close' }] },
-    stop: { state: 'closed', effects: [{ type: 'close' }] },
-    stopTimeout: { state: 'closed', effects: [{ type: 'close' }] },
+    overdue: { state: 'awaitingHello', effects: [] },
+    stop: { state: 'awaitingHello', effects: [] },
+    stopTimeout: { state: 'awaitingHello', effects: [] },
     disconnect: { state: 'closed', effects: [{ type: 'close' }] },
   },
   awaitingPing: {
@@ -286,13 +286,8 @@ describe('handshake and liveness', () => {
     }
     for (const state of ['awaitingHello', 'open', 'stopping', 'held'] as const) {
       const next = send(reach(state), { type: 'pingTimeout', brainTime: BEFORE_DEADLINE });
-      if (state === 'awaitingHello') {
-        expect(connectionState(next.snapshot)).toBe('closed');
-        expect(next.effects).toEqual([{ type: 'close' }]);
-      } else {
-        expect(connectionState(next.snapshot)).toBe(state);
-        expect(next.effects).toEqual([]);
-      }
+      expect(connectionState(next.snapshot)).toBe(state);
+      expect(next.effects).toEqual([]);
     }
   });
 });
@@ -308,7 +303,7 @@ describe('actions', () => {
   });
 
   it('refuses actionSent outside open, and refuses a reused actionId even after it finished', () => {
-    for (const state of ['awaitingPing', 'stopping', 'held'] as const) {
+    for (const state of ['awaitingHello', 'awaitingPing', 'stopping', 'held'] as const) {
       const next = send(reach(state), { type: 'actionSent', actionId: 'act-9' });
       expect(next.effects).toEqual([{ type: 'actionNotAllowed' }]);
       expect(connectionState(next.snapshot)).toBe(state);
@@ -368,10 +363,21 @@ describe('stop rules', () => {
     }
   });
 
-  it('does not send stop in awaitingHello, and closes instead', () => {
-    const next = send(reach('awaitingHello'), { type: 'stop', brainTime: T0 });
-    expect(next.effects).toEqual([{ type: 'close' }]);
-    expect(connectionState(next.snapshot)).toBe('closed');
+  it('leaves awaitingHello alone for brain events that are not a body message', () => {
+    const startHello = reach('awaitingHello');
+    for (const event of [
+      { type: 'stop', brainTime: T0 },
+      { type: 'overdue', actionId: 'act-1', brainTime: T0 },
+      { type: 'stopTimeout', brainTime: T0 },
+      { type: 'pingTimeout', brainTime: T0 },
+    ] as const) {
+      const next = send(startHello, event);
+      expect(connectionState(next.snapshot)).toBe('awaitingHello');
+      expect(next.effects).toEqual([]);
+    }
+    const refused = send(startHello, { type: 'actionSent', actionId: 'act-1' });
+    expect(connectionState(refused.snapshot)).toBe('awaitingHello');
+    expect(refused.effects).toEqual([{ type: 'actionNotAllowed' }]);
   });
 
   it('stores a 500 ms deadline, and a second stop or overdue while stopping never moves it', () => {
