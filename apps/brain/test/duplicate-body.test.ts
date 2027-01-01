@@ -352,6 +352,7 @@ async function startHarness(): Promise<Harness> {
     onError() {},
     onUserStop() {},
     onResult() {},
+    onHeld() {},
     onDisconnect() {},
   });
   const created: Harness = {

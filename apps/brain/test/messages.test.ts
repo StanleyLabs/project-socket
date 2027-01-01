@@ -315,6 +315,7 @@ async function startHarness(options?: {
       results.push({ bodyId, message, wasOpen });
       options?.onResult?.(bodyId, message, wasOpen);
     },
+    onHeld() {},
     onDisconnect(bodyId, openActionIds) {
       order.push(`disconnect:${bodyId}`);
       disconnects.push({ bodyId, openActionIds: [...openActionIds] });

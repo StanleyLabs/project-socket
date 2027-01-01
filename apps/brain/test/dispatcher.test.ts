@@ -149,6 +149,9 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
     sendAct(bodyId, message) {
       return sendImpl(bodyId, message);
     },
+    stopAll() {
+      return [];
+    },
   };
   const dispatcher = createDispatcher({
     clock,

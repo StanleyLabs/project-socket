@@ -29,6 +29,9 @@ export const ANOMALY_PER_BODY = 10;
 export const ANOMALY_GLOBAL = 50;
 export const ANOMALY_WINDOW_MS = 60_000;
 export const MAX_EXPIRY_AHEAD_MS = 10 * 60 * 1000;
+export const STOP_LOG_LIMIT = 20;
+export const STOP_LOG_WINDOW_MS = 60_000;
+export const HOLD_LOG_LIMIT = 20;
 const DETAIL_LIMIT = 500;
 const CAPABILITY_LIMIT = 64;
 const ID_LIMIT = 128;
@@ -42,6 +45,15 @@ export type BodyLookup = {
 export type BodyLink = {
   lookup(bodyId: string): BodyLookup | undefined;
   sendAct(bodyId: string, message: Act): 'sent' | 'not_sent' | 'unknown';
+  stopAll(reason: string): string[];
+};
+
+export type StopSource = 'voice' | 'key' | 'mouse' | 'button' | 'brain' | 'unknown';
+
+export type StopNotice = {
+  source?: StopSource;
+  requestedBy?: string | null;
+  damaged?: boolean;
 };
 
 export type DispatcherLog = {
@@ -72,6 +84,8 @@ export type DispatcherOptions = {
 export type Dispatcher = {
   request(runId: string, bodyId: string, capability: string, args: unknown, expiresAt: number): RequestResult;
   onResult(bodyId: string, message: ResultMessage): void;
+  onHeld(bodyId: string): void;
+  stop(notice?: StopNotice): void;
   flush(): void;
 };
 
@@ -137,6 +151,8 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   let logUnavailableSkips = 0;
   let dropped = 0;
   let blocked = false;
+  const stopLogTimes: number[] = [];
+  let stopLogSkipped = 0;
 
   const report = (error: unknown) => {
     try {
@@ -146,7 +162,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  const publish = (name: 'actionSent' | 'actionFinished', data: unknown) => {
+  const publish = (name: 'actionSent' | 'actionFinished' | 'stopRequested', data: unknown) => {
     try {
       options.bus.publish(name, data as never);
     } catch (error) {
@@ -581,8 +597,149 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  // Task 18: stop every run, bar actions, send stop. Not built here.
+  const writeStopLog = (entry: NewLogEntry, onSaved?: (seq: number) => void) => {
+    const clean: NewLogEntry = {
+      ...entry,
+      ...(entry.detail !== undefined ? { detail: shorten(entry.detail) } : {}),
+    };
+    if (unsaved.length > 0 || blocked) {
+      queueWrite({ entry: clean, publish: onSaved });
+      return;
+    }
+    try {
+      const stored = options.log.append(clean);
+      onSaved?.(stored.seq);
+    } catch (error) {
+      if (isInvalid(error)) {
+        report(error);
+        return;
+      }
+      report(error);
+      blocked = true;
+      queueWrite({ entry: clean, publish: onSaved });
+    }
+  };
+
+  const finishUnknownNow = (action: LiveAction, writeNow: boolean) => {
+    const result: ActionResult = { outcome: 'unknown' };
+    const entry: NewLogEntry = {
+      kind: 'unknown',
+      actionId: action.actionId,
+      bodyId: action.logBodyId,
+      runId: action.logRunId,
+      capability: action.logCapability,
+    };
+    const publishFinished = (seq: number) => {
+      publish('actionFinished', {
+        seq,
+        actionId: action.actionId,
+        bodyId: action.logBodyId,
+        runId: action.logRunId,
+        outcome: 'unknown',
+      });
+    };
+    settle(action, result);
+    open.delete(action.actionId);
+    unknown.set(action.actionId, action);
+    if (writeNow && unsaved.length === 0 && !blocked) {
+      try {
+        const stored = options.log.append(entry);
+        publishFinished(stored.seq);
+        return;
+      } catch (error) {
+        if (isInvalid(error)) {
+          report(error);
+          return;
+        }
+        report(error);
+        blocked = true;
+      }
+    }
+    queueWrite({ entry, publish: publishFinished });
+  };
+
+  const onHeld = (bodyId: string) => {
+    try {
+      const heldActions = [...open.values()].filter((action) => action.bodyId === bodyId);
+      let written = 0;
+      for (const action of heldActions) {
+        const state = actionState(action.snapshot);
+        if (state === 'sent') apply(action, { type: 'stop' });
+        if (actionState(action.snapshot) === 'stopping') apply(action, { type: 'stopTimeout' });
+        if (actionState(action.snapshot) !== 'unknown') continue;
+        finishUnknownNow(action, written < HOLD_LOG_LIMIT);
+        written += 1;
+      }
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const stop = (notice?: StopNotice) => {
+    try {
+      const damaged = notice?.damaged === true;
+      const source: StopSource = damaged ? 'unknown' : (notice?.source ?? 'brain');
+      const requestedBy = notice?.requestedBy ?? undefined;
+      try {
+        options.runs.endAll();
+      } catch (error) {
+        report(error);
+      }
+      let held: string[] = [];
+      try {
+        held = options.bodies.stopAll('stop') ?? [];
+      } catch (error) {
+        report(error);
+      }
+      try {
+        for (const action of open.values()) {
+          if (actionState(action.snapshot) === 'sent') apply(action, { type: 'stop' });
+        }
+      } catch (error) {
+        report(error);
+      }
+      for (const bodyId of held) {
+        try {
+          onHeld(bodyId);
+        } catch (error) {
+          report(error);
+        }
+      }
+      const now = options.clock.now();
+      while (stopLogTimes.length > 0 && now - stopLogTimes[0]! >= STOP_LOG_WINDOW_MS) stopLogTimes.shift();
+      if (stopLogTimes.length >= STOP_LOG_LIMIT) {
+        stopLogSkipped += 1;
+        return;
+      }
+      const detailParts = [
+        `source=${source}`,
+        requestedBy ? `requestedBy=${logName(requestedBy, ID_LIMIT)}` : undefined,
+        `damaged=${damaged}`,
+        stopLogSkipped > 0 ? `skipped=${stopLogSkipped}` : undefined,
+      ].filter((part): part is string => part !== undefined);
+      const detail = shorten(detailParts.join(' '));
+      writeStopLog(
+        {
+          kind: 'stop_requested',
+          ...(requestedBy ? { bodyId: logName(requestedBy, ID_LIMIT) } : {}),
+          detail,
+        },
+        (seq) => {
+          publish('stopRequested', {
+            seq,
+            source,
+            ...(requestedBy ? { requestedBy } : {}),
+          });
+        },
+      );
+      stopLogTimes.push(now);
+      stopLogSkipped = 0;
+    } catch (error) {
+      report(error);
+    }
+  };
+
   // Task 19: overdue results and disconnects. Not built here.
 
-  return { request, onResult, flush };
+  return { request, onResult, onHeld, stop, flush };
 }

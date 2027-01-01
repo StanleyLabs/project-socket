@@ -126,6 +126,9 @@ function harness(options?: { memoryLog?: boolean }) {
       sent.push(message.actionId);
       return 'sent';
     },
+    stopAll() {
+      return [];
+    },
   };
   const dispatcher = createDispatcher({
     clock,

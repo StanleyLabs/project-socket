@@ -47,7 +47,7 @@ export type BrainEventMap = {
   stopRequested: {
     /** Sequence number of the log entry written before this event. */
     seq: number;
-    source: UserStop['source'] | 'brain';
+    source: UserStop['source'] | 'brain' | 'unknown';
     /** The body the stop came from, if any. */
     requestedBy?: Hello['bodyId'];
     /**

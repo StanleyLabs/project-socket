@@ -259,6 +259,7 @@ async function startHarness(options?: { log?: BodyLog; failKinds?: Set<string> }
     },
     onUserStop() {},
     onResult() {},
+    onHeld() {},
     onDisconnect() {},
   });
   const created: Harness = {
@@ -749,6 +750,7 @@ describe('log failure and rate limits', () => {
       },
       onUserStop() {},
       onResult() {},
+      onHeld() {},
       onDisconnect() {},
     });
     harness = {
@@ -852,6 +854,7 @@ describe('log failure and rate limits', () => {
       onError() {},
       onUserStop() {},
       onResult() {},
+      onHeld() {},
       onDisconnect() {},
     });
     harness = {
@@ -1015,6 +1018,7 @@ describe('shutdown and leftovers', () => {
            onError() {},
            onUserStop() {},
            onResult() {},
+           onHeld() {},
            onDisconnect() {},
          });
          await server.close();

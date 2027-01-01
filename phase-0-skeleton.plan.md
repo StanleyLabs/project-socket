@@ -55,7 +55,7 @@ todos:
     status: completed
   - id: t18-stop
     content: "Task 18: Dispatcher - stop and resume"
-    status: pending
+    status: completed
   - id: t19-overdue-disconnect
     content: "Task 19: Dispatcher - overdue results and disconnects"
     status: pending
@@ -370,7 +370,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Log:** `flush()` writes at most 20 waiting entries. If any remain, new requests are `log_unavailable`. At most 1000 unsaved entries; extras are dropped and counted. An `invalid` log error is reported and does not block; an invalid `sent` entry is `internal_error`. Detail starts with the code. Empty names become `(empty)`; capability names and IDs are shortened to the log limits.
 - **Results:** keep unknown actions until a late result or disconnect. Remember the last 1000 other finished actions. At most 10 late, duplicate, wrong-body or unrecognised results a minute per body, and 50 a minute across all bodies.
 
-### 18. Dispatcher: stop and resume
+### 18. Dispatcher: stop and resume (done)
 - **Goal:** the stop rules above.
 - **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/src/server/server.ts`, `apps/brain/test/stop.test.ts`, `apps/brain/test/stop-resume.test.ts`
 - **Test:**

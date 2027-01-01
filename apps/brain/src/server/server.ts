@@ -8,8 +8,8 @@ import { PROTOCOL_VERSION, decodeBodyToBrain, type BodyToBrain, type BrainToBody
 import type { BrainClock } from '../clock.ts';
 import type { EventBus } from '../events/bus.ts';
 import type { NewLogEntry } from '../log/action-log.ts';
-import { bodyState, createBodyRegistry, type BodyRecord } from './bodies.ts';
-import { canSend, openActionIds } from './connection.machine.ts';
+import { bodyLookup, bodyState, createBodyRegistry, type BodyRecord } from './bodies.ts';
+import { canSend, openActionIds, STOP_WAIT_MS, stopDeadline } from './connection.machine.ts';
 import { createProgressLimit } from './progress-limit.ts';
 
 export const HELLO_TIMEOUT_MS = 5_000;
@@ -28,6 +28,7 @@ export const MESSAGE_QUEUE_PAUSE = 100;
 export const MESSAGE_QUEUE_RESUME = 50;
 
 const HOST = '127.0.0.1';
+const STOP_REASON_LIMIT = 500;
 
 export type TimerHandle = number | object;
 
@@ -55,7 +56,10 @@ export type SendActResult = 'sent' | 'not_sent' | 'unknown';
 export type BodyServer = {
   readonly host: string;
   readonly port: number;
+  lookup(bodyId: string): ReturnType<typeof bodyLookup>;
   sendAct(bodyId: string, message: ActMessage): SendActResult;
+  stopAll(reason: string): string[];
+  stopBody(bodyId: string, reason: string): string[];
   queuedCount(bodyId: string): number;
   close(): Promise<void>;
 };
@@ -70,6 +74,7 @@ export type BodyServerOptions = {
   onError: (error: unknown) => void;
   onUserStop: (notice: UserStopNotice) => void;
   onResult: (bodyId: string, message: ResultMessage, wasOpen: boolean) => void;
+  onHeld: (bodyId: string) => void;
   onDisconnect: (bodyId: string, openActionIds: string[]) => void;
 };
 
@@ -88,10 +93,12 @@ type LiveConnection = {
   livenessTimer: TimerHandle | undefined;
   duplicateTimer: TimerHandle | undefined;
   forceCloseTimer: TimerHandle | undefined;
+  stopTimer: TimerHandle | undefined;
   closing: boolean;
   helloAccepted: boolean;
   reachedOpen: boolean;
   disconnectNotified: boolean;
+  heldNotified: boolean;
   invalidTimes: number[];
   inbox: IncomingMessage[];
   pumping: boolean;
@@ -214,17 +221,94 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     socket.send(JSON.stringify(message));
   };
 
+  const clearStopTimer = (connection: LiveConnection) => {
+    clearTimer(connection.stopTimer);
+    connection.stopTimer = undefined;
+  };
+
   const clearConnectionTimers = (connection: LiveConnection) => {
     clearTimer(connection.helloTimer);
     clearTimer(connection.pingTimer);
     clearTimer(connection.livenessTimer);
     clearTimer(connection.duplicateTimer);
     clearTimer(connection.forceCloseTimer);
+    clearStopTimer(connection);
     connection.helloTimer = undefined;
     connection.pingTimer = undefined;
     connection.livenessTimer = undefined;
     connection.duplicateTimer = undefined;
     connection.forceCloseTimer = undefined;
+  };
+
+  const notifyHeld = (connection: LiveConnection) => {
+    const bodyId = connection.record.bodyId;
+    if (!bodyId || connection.heldNotified) return;
+    if (bodyState(connection.record) !== 'held') return;
+    connection.heldNotified = true;
+    try {
+      options.onHeld(bodyId);
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const scheduleStopTimer = (connection: LiveConnection, ms: number) => {
+    clearStopTimer(connection);
+    const wait = Math.max(1, ms);
+    connection.stopTimer = options.timers.setTimeout(() => {
+      connection.stopTimer = undefined;
+      if (connection.closing || connection.record.closed) return;
+      const before = bodyState(connection.record);
+      try {
+        registry.apply(connection.record, { type: 'stopTimeout', brainTime: options.clock.now() });
+      } catch (error) {
+        report(error);
+      }
+      const after = bodyState(connection.record);
+      if (after === 'stopping') {
+        const deadline = stopDeadline(connection.record.snapshot);
+        const left = deadline === null ? 1 : deadline - options.clock.now();
+        scheduleStopTimer(connection, left);
+        return;
+      }
+      if (before !== 'held' && after === 'held') notifyHeld(connection);
+    }, wait);
+  };
+
+  const syncStopTimer = (connection: LiveConnection) => {
+    if (bodyState(connection.record) === 'stopping') {
+      if (connection.stopTimer === undefined) scheduleStopTimer(connection, STOP_WAIT_MS);
+      return;
+    }
+    clearStopTimer(connection);
+  };
+
+  const afterMachine = (connection: LiveConnection, before: ReturnType<typeof bodyState>, notify: boolean) => {
+    syncStopTimer(connection);
+    if (notify && before !== 'held' && bodyState(connection.record) === 'held') notifyHeld(connection);
+  };
+
+  const stopReason = (reason: string) => (reason.length <= STOP_REASON_LIMIT ? reason : reason.slice(0, STOP_REASON_LIMIT));
+
+  const stopOne = (connection: LiveConnection, reason: string): boolean => {
+    if (connection.record.closed) return false;
+    const before = bodyState(connection.record);
+    let effects: ReturnType<typeof registry.apply> = [];
+    try {
+      effects = registry.apply(connection.record, { type: 'stop', brainTime: options.clock.now() });
+    } catch (error) {
+      report(error);
+    }
+    for (const effect of effects) {
+      if (effect.type !== 'stop') continue;
+      try {
+        sendJson(connection.socket, { t: 'stop', reason: stopReason(reason) });
+      } catch (error) {
+        report(error);
+      }
+    }
+    afterMachine(connection, before, false);
+    return before !== 'held' && bodyState(connection.record) === 'held';
   };
 
   const notifyDisconnect = (connection: LiveConnection) => {
@@ -286,6 +370,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     clearTimer(connection.pingTimer);
     clearTimer(connection.livenessTimer);
     clearTimer(connection.duplicateTimer);
+    clearStopTimer(connection);
     connection.helloTimer = undefined;
     connection.pingTimer = undefined;
     connection.livenessTimer = undefined;
@@ -339,11 +424,13 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     connection.livenessTimer = options.timers.setTimeout(() => {
       connection.livenessTimer = undefined;
       if (connection.closing) return;
+      const before = bodyState(connection.record);
       const effects = registry.apply(connection.record, {
         type: 'livenessMissed',
         brainTime: options.clock.now(),
       });
       runEffects(connection, effects, 'liveness missed');
+      afterMachine(connection, before, true);
     }, LIVENESS_TIMEOUT_MS);
   };
 
@@ -475,11 +562,13 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     connection.pingTimer = options.timers.setTimeout(() => {
       connection.pingTimer = undefined;
       if (connection.closing) return;
+      const before = bodyState(connection.record);
       const timeoutEffects = registry.apply(connection.record, {
         type: 'pingTimeout',
         brainTime: options.clock.now(),
       });
       runEffects(connection, timeoutEffects, 'ping timeout');
+      afterMachine(connection, before, true);
     }, PING_TIMEOUT_MS);
   };
 
@@ -503,6 +592,7 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
         brainTime: options.clock.now(),
       });
       runEffects(connection, effects, 'bad hello');
+      afterMachine(connection, before, true);
       if (before === 'awaitingPing' && bodyState(connection.record) === 'open') {
         clearTimer(connection.pingTimer);
         connection.pingTimer = undefined;
@@ -515,19 +605,23 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       return;
     }
     if (message.t === 'hello') {
+      const before = bodyState(connection.record);
       const effects = registry.apply(connection.record, { type: 'hello' });
       runEffects(connection, effects, 'unexpected hello');
+      afterMachine(connection, before, true);
       return;
     }
     if (message.t === 'result') {
       const bodyId = connection.record.bodyId;
       if (!bodyId) return;
+      const before = bodyState(connection.record);
       const wasOpen = openActionIds(connection.record.snapshot).includes(message.actionId);
       registry.apply(connection.record, {
         type: 'result',
         actionId: message.actionId,
         brainTime: options.clock.now(),
       });
+      afterMachine(connection, before, true);
       try {
         options.onResult(bodyId, message, wasOpen);
       } catch (error) {
@@ -629,10 +723,12 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       livenessTimer: undefined,
       duplicateTimer: undefined,
       forceCloseTimer: undefined,
+      stopTimer: undefined,
       closing: false,
       helloAccepted: false,
       reachedOpen: false,
       disconnectNotified: false,
+      heldNotified: false,
       invalidTimes: [],
       inbox: [],
       pumping: false,
@@ -643,8 +739,10 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     connection.helloTimer = options.timers.setTimeout(() => {
       connection.helloTimer = undefined;
       if (connection.closing) return;
+      const before = bodyState(record);
       const effects = registry.apply(record, { type: 'helloTimeout', brainTime: options.clock.now() });
       runEffects(connection, effects, 'hello timeout');
+      afterMachine(connection, before, true);
     }, HELLO_TIMEOUT_MS);
 
     socket.on('message', (data, isBinary) => {
@@ -748,6 +846,41 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     return live.get(holder.connectionId)?.inbox.length ?? 0;
   };
 
+  const lookup = (bodyId: string) => {
+    const holder = registry.holder(bodyId);
+    if (!holder) return undefined;
+    return bodyLookup(holder);
+  };
+
+  const stopConnections = (connections: LiveConnection[], reason: string): string[] => {
+    const held: LiveConnection[] = [];
+    for (const connection of connections) {
+      try {
+        if (stopOne(connection, reason)) held.push(connection);
+      } catch (error) {
+        report(error);
+      }
+    }
+    const heldIds: string[] = [];
+    for (const connection of held) {
+      const bodyId = connection.record.bodyId;
+      if (!bodyId) continue;
+      heldIds.push(bodyId);
+      notifyHeld(connection);
+    }
+    return heldIds;
+  };
+
+  const stopAll = (reason: string): string[] => stopConnections([...live.values()], reason);
+
+  const stopBody = (bodyId: string, reason: string): string[] => {
+    const holder = registry.holder(bodyId);
+    if (!holder) return [];
+    const connection = live.get(holder.connectionId);
+    if (!connection) return [];
+    return stopConnections([connection], reason);
+  };
+
   const sendAct = (bodyId: string, message: ActMessage): SendActResult => {
     const holder = registry.holder(bodyId);
     if (!holder) return 'not_sent';
@@ -755,7 +888,9 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
     if (!connection || connection.closing || connection.record.closed) return 'not_sent';
     if (connection.socket.readyState !== WebSocket.OPEN) return 'not_sent';
     if (!canSend(holder.snapshot)) return 'not_sent';
+    const before = bodyState(holder);
     const effects = registry.apply(holder, { type: 'actionSent', actionId: message.actionId });
+    afterMachine(connection, before, true);
     if (effects.some((effect) => effect.type === 'actionNotAllowed')) return 'not_sent';
     if (!openActionIds(holder.snapshot).includes(message.actionId)) return 'not_sent';
     try {
@@ -770,7 +905,10 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
   return {
     host: HOST,
     port: address.port,
+    lookup,
     sendAct,
+    stopAll,
+    stopBody,
     queuedCount,
     async close() {
       if (closed) return;

@@ -2,6 +2,7 @@
 // machine. This file never opens a socket, starts a timer or reads a clock.
 import type { Capability } from 'protocol';
 import {
+  canSend,
   connectionState,
   startConnection,
   transitionConnection,
@@ -101,4 +102,19 @@ export function createBodyRegistry(): BodyRegistry {
 
 export function bodyState(record: BodyRecord): ConnectionState {
   return connectionState(record.snapshot);
+}
+
+export function bodyLookup(record: BodyRecord):
+  | {
+      kind: BodyHello['kind'];
+      capabilities: Capability[];
+      canTakeActions: boolean;
+    }
+  | undefined {
+  if (!record.hello || record.closed) return undefined;
+  return {
+    kind: record.hello.kind,
+    capabilities: record.hello.capabilities,
+    canTakeActions: canSend(record.snapshot),
+  };
 }
