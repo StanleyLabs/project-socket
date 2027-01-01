@@ -196,6 +196,13 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
       }
       return held;
     },
+    stopBody(bodyId, reason) {
+      const body = bodies.get(bodyId);
+      if (!body) return [];
+      const before = body.state;
+      applyStop(body, reason);
+      return before !== 'held' && body.state === 'held' ? [body.bodyId] : [];
+    },
   };
 
   const originalAppend = log.append.bind(log);

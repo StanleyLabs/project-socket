@@ -155,6 +155,9 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
     stopAll() {
       return [];
     },
+    stopBody() {
+      return [];
+    },
   };
   const dispatcher = createDispatcher({
     clock,

@@ -314,6 +314,9 @@ async function startHarness(options?: {
     stopAll(reason) {
       return server.stopAll(reason);
     },
+    stopBody(bodyId, reason) {
+      return server.stopBody(bodyId, reason);
+    },
   };
 
   runtime.dispatcher = createDispatcher({

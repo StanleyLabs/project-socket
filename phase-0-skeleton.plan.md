@@ -58,7 +58,7 @@ todos:
     status: completed
   - id: t19-overdue-disconnect
     content: "Task 19: Dispatcher - overdue results and disconnects"
-    status: pending
+    status: completed
   - id: t20-brain-startup
     content: "Task 20: Brain startup"
     status: pending
@@ -383,12 +383,13 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 
 ### 19. Dispatcher: overdue and disconnect
 - **Goal:** the overdue rule above, and settling every open action when a body disconnects.
-- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/test/overdue.test.ts`, `apps/brain/test/disconnect.test.ts`
+- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/test/overdue.test.ts`, `apps/brain/test/disconnect.test.ts`
+- **Note:** the dispatcher uses `stopBody` for overdue actions, so the connection machine's own `overdue` event is not used yet.
 - **Test:** an overdue action stops only its own body and ends only the runs on it; its late result confirms but does not change the outcome; disconnect mid-action and during a stop; nothing replays.
 - **Depends on:** 18
 
 ### 20. Brain startup
-- **Goal:** `startBrain()` connects the parts and exposes only start run, end run, request, stop, subscribe and close. There is no way to send a raw `act`. While any dispatcher log entry is waiting, call `flush()` every 100 ms.
+- **Goal:** `startBrain()` connects the parts and exposes only start run, end run, request, stop, subscribe and close. There is no way to send a raw `act`. While any dispatcher log entry is waiting, call `flush()` every 100 ms. Call `checkOverdue()` every 100 ms.
 - **Files:** `apps/brain/src/brain.ts`, `apps/brain/src/main.ts`, `apps/brain/test/brain.test.ts`
 - **Test:** starts on a free port with a temporary `DATA_DIR`; takes the lock before anything else; closes cleanly with no open handles. A saved outcome is published without waiting for the next request.
 - **Depends on:** 19

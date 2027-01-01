@@ -160,6 +160,9 @@ function harness(options?: { memoryLog?: boolean }) {
     stopAll() {
       return [];
     },
+    stopBody() {
+      return [];
+    },
   };
   const dispatcher = createDispatcher({
     clock,

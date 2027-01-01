@@ -1,5 +1,4 @@
 // The single path for actions. Checks, log writes and sendAct are direct calls.
-// Stop, overdue results and disconnects are left for later tasks.
 import { randomUUID } from 'node:crypto';
 import type { BrainToBody, Capability, JsonSchema } from 'protocol';
 import { MAX_MESSAGE_BYTES } from 'protocol';
@@ -31,6 +30,7 @@ export const ANOMALY_WINDOW_MS = 60_000;
 export const MAX_EXPIRY_AHEAD_MS = 10 * 60 * 1000;
 export const STOP_LOG_LIMIT = 20;
 export const STOP_LOG_WINDOW_MS = 60_000;
+export const OVERDUE_GRACE_MS = 1000;
 const DETAIL_LIMIT = 500;
 const CAPABILITY_LIMIT = 64;
 const ID_LIMIT = 128;
@@ -45,6 +45,7 @@ export type BodyLink = {
   lookup(bodyId: string): BodyLookup | undefined;
   sendAct(bodyId: string, message: Act): 'sent' | 'not_sent' | 'unknown';
   stopAll(reason: string): string[];
+  stopBody(bodyId: string, reason: string): string[];
 };
 
 export type StopSource = 'voice' | 'key' | 'mouse' | 'button' | 'brain' | 'unknown';
@@ -86,6 +87,8 @@ export type Dispatcher = {
   onResult(bodyId: string, message: ResultMessage): void;
   onHeld(bodyId: string): void;
   stop(notice?: StopNotice): void;
+  checkOverdue(): void;
+  onDisconnect(bodyId: string): void;
   flush(): void;
 };
 
@@ -690,14 +693,20 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  const unknownWrite = (action: LiveAction): PendingWrite => {
-    const result: ActionResult = { outcome: 'unknown' };
+  const unknownWrite = (action: LiveAction, code?: string): PendingWrite => {
+    const detail = withCode(code);
+    const result: ActionResult = {
+      outcome: 'unknown',
+      ...(code !== undefined ? { code } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+    };
     const entry: NewLogEntry = {
       kind: 'unknown',
       actionId: action.actionId,
       bodyId: action.logBodyId,
       runId: action.logRunId,
       capability: action.logCapability,
+      ...(detail !== undefined ? { detail } : {}),
     };
     const publishFinished = (seq: number) => {
       publish('actionFinished', {
@@ -706,12 +715,37 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         bodyId: action.logBodyId,
         runId: action.logRunId,
         outcome: 'unknown',
+        ...(code !== undefined ? { code } : {}),
+        ...(detail !== undefined ? { detail } : {}),
       });
     };
     settle(action, result);
     open.delete(action.actionId);
     unknown.set(action.actionId, action);
     return { entry, publish: publishFinished };
+  };
+
+  const savePending = (pending: PendingWrite[]) => {
+    if (pending.length === 0) return;
+    if (unsaved.length > 0 || blocked) {
+      for (const item of pending) queueWrite(item);
+      return;
+    }
+    for (const item of saveBatch(pending)) queueWrite(item);
+  };
+
+  const finishUnknown = (action: LiveAction, event: 'overdue' | 'disconnect' | 'stopTimeout', code?: string) => {
+    apply(action, code !== undefined ? { type: event, code } : { type: event });
+    if (actionState(action.snapshot) !== 'unknown') return undefined;
+    return unknownWrite(action, code);
+  };
+
+  const retireUnknown = (bodyId: string) => {
+    for (const action of [...unknown.values()]) {
+      if (action.bodyId !== bodyId) continue;
+      unknown.delete(action.actionId);
+      rememberFinished(action);
+    }
   };
 
   const onHeld = (bodyId: string) => {
@@ -725,12 +759,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         if (actionState(action.snapshot) !== 'unknown') continue;
         pending.push(unknownWrite(action));
       }
-      if (pending.length === 0) return;
-      if (unsaved.length > 0 || blocked) {
-        for (const item of pending) queueWrite(item);
-        return;
-      }
-      for (const item of saveBatch(pending)) queueWrite(item);
+      savePending(pending);
     } catch (error) {
       report(error);
     }
@@ -800,7 +829,135 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  // Task 19: overdue results and disconnects. Not built here.
+  const takeStopLog = (
+    bodyId: string,
+  ): PendingWrite | undefined => {
+    const now = options.clock.now();
+    while (stopLogTimes.length > 0 && now - stopLogTimes[0]! >= STOP_LOG_WINDOW_MS) stopLogTimes.shift();
+    if (stopLogTimes.length >= STOP_LOG_LIMIT) {
+      stopLogSkipped += 1;
+      return undefined;
+    }
+    const detailParts = [
+      'source=brain',
+      'damaged=false',
+      stopLogSkipped > 0 ? `skipped=${stopLogSkipped}` : undefined,
+    ].filter((part): part is string => part !== undefined);
+    const detail = shorten(detailParts.join(' '));
+    stopLogTimes.push(now);
+    stopLogSkipped = 0;
+    return {
+      entry: {
+        kind: 'stop_requested',
+        bodyId: logName(bodyId, ID_LIMIT),
+        detail,
+      },
+      publish: (seq) => {
+        publish('stopRequested', {
+          seq,
+          source: 'brain',
+          stoppedBodyId: bodyId,
+        });
+      },
+    };
+  };
 
-  return { request, onResult, onHeld, stop, flush };
+  const checkOverdue = () => {
+    try {
+      const now = options.clock.now();
+      const overdueBodies: string[] = [];
+      const seen = new Set<string>();
+      for (const action of open.values()) {
+        if (actionState(action.snapshot) !== 'sent') continue;
+        if (now < action.expiresAt + OVERDUE_GRACE_MS) continue;
+        if (seen.has(action.bodyId)) continue;
+        seen.add(action.bodyId);
+        overdueBodies.push(action.bodyId);
+      }
+      if (overdueBodies.length === 0) return;
+
+      const pending: PendingWrite[] = [];
+      const heldIds: string[] = [];
+      for (const bodyId of overdueBodies) {
+        try {
+          options.runs.endOnBody(bodyId);
+        } catch (error) {
+          report(error);
+        }
+        try {
+          heldIds.push(...(options.bodies.stopBody(bodyId, 'stop') ?? []));
+        } catch (error) {
+          report(error);
+        }
+        const overdueIds = new Set<string>();
+        for (const action of open.values()) {
+          if (action.bodyId !== bodyId) continue;
+          if (actionState(action.snapshot) !== 'sent') continue;
+          if (now < action.expiresAt + OVERDUE_GRACE_MS) continue;
+          overdueIds.add(action.actionId);
+        }
+        for (const actionId of overdueIds) {
+          const action = open.get(actionId);
+          if (!action) continue;
+          try {
+            const write = finishUnknown(action, 'overdue', 'overdue');
+            if (write) pending.push(write);
+          } catch (error) {
+            report(error);
+          }
+        }
+        for (const action of open.values()) {
+          if (action.bodyId !== bodyId) continue;
+          if (actionState(action.snapshot) !== 'sent') continue;
+          try {
+            apply(action, { type: 'stop' });
+          } catch (error) {
+            report(error);
+          }
+        }
+      }
+      for (const bodyId of heldIds) {
+        try {
+          onHeld(bodyId);
+        } catch (error) {
+          report(error);
+        }
+      }
+      for (const bodyId of overdueBodies) {
+        const stopLog = takeStopLog(bodyId);
+        if (stopLog) pending.push(stopLog);
+      }
+      savePending(pending);
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  const onDisconnect = (bodyId: string) => {
+    try {
+      const pending: PendingWrite[] = [];
+      for (const action of [...open.values()]) {
+        if (action.bodyId !== bodyId) continue;
+        const state = actionState(action.snapshot);
+        if (state !== 'sent' && state !== 'stopping') continue;
+        try {
+          const write = finishUnknown(action, 'disconnect', 'body_disconnected');
+          if (write) pending.push(write);
+        } catch (error) {
+          report(error);
+        }
+      }
+      retireUnknown(bodyId);
+      try {
+        options.runs.clearBody(bodyId);
+      } catch (error) {
+        report(error);
+      }
+      savePending(pending);
+    } catch (error) {
+      report(error);
+    }
+  };
+
+  return { request, onResult, onHeld, stop, checkOverdue, onDisconnect, flush };
 }
