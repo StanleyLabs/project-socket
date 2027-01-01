@@ -103,3 +103,4 @@ docs/PLAN.md needs, before planning the rest.
 - Tests use fake models. Never call a paid API in a test.
 - Never weaken or delete a test to make it pass.
 - Say plainly what you did not finish or could not verify.
+- After a push, do not wait for CI. At the start of the next task, check the latest run on main. If a job failed, show me the error and stop before starting anything new. A cancelled macOS job is not a failure.
