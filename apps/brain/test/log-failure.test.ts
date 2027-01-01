@@ -45,7 +45,34 @@ afterEach(() => {
   temps = [];
 });
 
-function wrapLog(real: ActionLog) {
+function memoryLog() {
+  const stored: LogEntry[] = [];
+  let seq = 0;
+  return {
+    entries() {
+      return stored;
+    },
+    append(entry: NewLogEntry) {
+      seq += 1;
+      const row: LogEntry = {
+        seq,
+        brainTime: 0,
+        wallTime: '',
+        kind: entry.kind,
+        actionId: entry.actionId ?? null,
+        bodyId: entry.bodyId ?? null,
+        runId: entry.runId ?? null,
+        capability: entry.capability ?? null,
+        args: entry.args ?? null,
+        detail: entry.detail ?? null,
+      };
+      stored.push(row);
+      return row;
+    },
+  };
+}
+
+function wrapLog(real: { append(entry: NewLogEntry): { seq: number }; entries(): LogEntry[] }) {
   let fail: ActionLogErrorCode | null = null;
   let failKind: string | null = null;
   const written: NewLogEntry[] = [];
@@ -72,14 +99,14 @@ function wrapLog(real: ActionLog) {
   };
 }
 
-function harness() {
+function harness(options?: { memoryLog?: boolean }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'log-failure-'));
   temps.push(dir);
   const clock = createBrainClock({ wallMs: () => START, monoMs: () => 0 });
   const folder = openDataFolder(dir);
   folders.push(folder);
-  const real = openActionLog(folder, clock);
-  logs.push(real);
+  const real = options?.memoryLog ? memoryLog() : openActionLog(folder, clock);
+  if (!options?.memoryLog) logs.push(real as ActionLog);
   const wrapped = wrapLog(real);
   const bus = createEventBus({ onError: () => {} });
   buses.push(bus);
@@ -216,7 +243,7 @@ describe('log failure', () => {
   });
 
   it('keeps at most 1000 unsaved entries, reports the overflow, and writes the dropped count later', async () => {
-    const h = harness();
+    const h = harness({ memoryLog: true });
     const pending = [];
     for (let i = 0; i < 1001; i += 1) pending.push(h.request());
     h.wrapped.failNext('write_failed');

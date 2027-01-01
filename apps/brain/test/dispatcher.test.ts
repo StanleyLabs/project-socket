@@ -77,7 +77,39 @@ afterEach(() => {
   temps = [];
 });
 
-function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => void }) {
+function memoryLog() {
+  const stored: LogEntry[] = [];
+  let seq = 0;
+  return {
+    path: 'memory',
+    append(entry: { kind: string; actionId?: string; bodyId?: string; runId?: string; capability?: string; args?: unknown; detail?: string }) {
+      seq += 1;
+      const row: LogEntry = {
+        seq,
+        brainTime: 0,
+        wallTime: '',
+        kind: entry.kind,
+        actionId: entry.actionId ?? null,
+        bodyId: entry.bodyId ?? null,
+        runId: entry.runId ?? null,
+        capability: entry.capability ?? null,
+        args: entry.args ?? null,
+        detail: entry.detail ?? null,
+      };
+      stored.push(row);
+      return row;
+    },
+    entries() {
+      return stored;
+    },
+    settings() {
+      throw new Error('memory log has no settings');
+    },
+    close() {},
+  };
+}
+
+function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => void; memoryLog?: boolean }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'dispatcher-'));
   temps.push(dir);
   let wall = START;
@@ -85,8 +117,9 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
   const clock = createBrainClock({ wallMs: () => wall, monoMs: () => mono });
   const folder = openDataFolder(dir);
   folders.push(folder);
-  const log = openActionLog(folder, clock);
-  logs.push(log);
+  const realLog = options?.memoryLog ? undefined : openActionLog(folder, clock);
+  if (realLog) logs.push(realLog);
+  const log = realLog ?? memoryLog();
   const errors: unknown[] = [];
   const bus = createEventBus({
     onError: (error) => {
@@ -376,7 +409,23 @@ describe('request send and refuse', () => {
     await pending.outcome;
   });
 
-  it('builds each capability schema once per connection', async () => {
+  it('compiles each params object once', async () => {
+    const params = ECHO_TEXT.params;
+    const h = harness({
+      bodies: [{ bodyId: 'sim-1', kind: 'sim', capabilities: [{ ...ECHO_TEXT, params }], canTakeActions: true }],
+    });
+    const first = request(h, { args: { text: 'one' } });
+    expect(h.sent).toHaveLength(1);
+    finishOk(h, first.actionId);
+    await first.outcome;
+    h.bodies.get('sim-1')!.capabilities = [{ ...ECHO_TEXT, params }];
+    const second = request(h, { args: { text: 'two' } });
+    expect(h.sent).toHaveLength(2);
+    finishOk(h, second.actionId);
+    await second.outcome;
+  });
+
+  it('uses new params after the same bodyId reconnects', async () => {
     const h = harness({
       bodies: [{ bodyId: 'sim-1', kind: 'sim', capabilities: [ECHO_TEXT], canTakeActions: true }],
     });
@@ -384,21 +433,8 @@ describe('request send and refuse', () => {
     expect(h.sent).toHaveLength(1);
     finishOk(h, first.actionId);
     await first.outcome;
-    h.bodies.get('sim-1')!.capabilities = [
-      capability('sim.echo', 'safe', {
-        type: 'object',
-        properties: { count: { type: 'integer' } },
-        required: ['count'],
-        additionalProperties: false,
-      }),
-    ];
-    const second = request(h, { args: { text: 'two' } });
-    expect(h.sent).toHaveLength(2);
-    finishOk(h, second.actionId);
-    await second.outcome;
 
     h.bodies.delete('sim-1');
-    await expect(request(h, { args: { text: 'three' } }).outcome).resolves.toMatchObject({ code: 'body_missing' });
     h.bodies.set('sim-1', {
       bodyId: 'sim-1',
       kind: 'sim',
@@ -412,7 +448,55 @@ describe('request send and refuse', () => {
       ],
       canTakeActions: true,
     });
-    await expect(request(h, { args: { text: 'four' } }).outcome).resolves.toMatchObject({ code: 'bad_arguments' });
+
+    const oldStyle = request(h, { args: { text: 'old' } });
+    if (h.sent.length > 1) finishOk(h, oldStyle.actionId);
+    await expect(oldStyle.outcome).resolves.toMatchObject({
+      outcome: 'refused',
+      code: 'bad_arguments',
+    });
+    const next = request(h, { args: { count: 2 } });
+    expect(h.sent.at(-1)?.message.args).toEqual({ count: 2 });
+    finishOk(h, next.actionId);
+    await expect(next.outcome).resolves.toMatchObject({ outcome: 'succeeded' });
+  });
+
+  it('refuses throwing or extremely nested arguments as bad_arguments without the thrown message', async () => {
+    const h = harness({
+      bodies: [{ bodyId: 'sim-1', kind: 'sim', capabilities: [ECHO_TEXT], canTakeActions: true }],
+    });
+    const throwing = {
+      get text() {
+        throw new Error('secret-getter-value');
+      },
+    };
+    const getter = await request(h, { args: throwing }).outcome;
+    expect(getter).toMatchObject({ outcome: 'refused', code: 'bad_arguments' });
+    expect(getter.detail).toMatch(/\(root\)/);
+    expect(getter.detail).not.toMatch(/secret-getter-value/);
+
+    const proxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('secret-proxy-value');
+        },
+        ownKeys() {
+          throw new Error('secret-proxy-value');
+        },
+      },
+    );
+    const proxied = await request(h, { args: proxy }).outcome;
+    expect(proxied).toMatchObject({ outcome: 'refused', code: 'bad_arguments' });
+    expect(proxied.detail).toMatch(/\(root\)/);
+    expect(proxied.detail).not.toMatch(/secret-proxy-value/);
+
+    let nested: unknown = { text: 'deep' };
+    for (let i = 0; i < 20_000; i += 1) nested = { child: nested };
+    const deep = await request(h, { args: nested }).outcome;
+    expect(deep).toMatchObject({ outcome: 'refused', code: 'bad_arguments' });
+    expect(deep.detail).toMatch(/\(root\)/);
+    expect(h.sent).toEqual([]);
   });
 
   it('keeps the action open before sendAct, so a result during send still counts', async () => {
@@ -505,7 +589,7 @@ describe('results', () => {
   });
 
   it('forgets the oldest finished action after 1000 others', async () => {
-    const h = harness();
+    const h = harness({ memoryLog: true });
     const ids: string[] = [];
     for (let i = 0; i < 1001; i += 1) {
       const pending = request(h);
@@ -554,6 +638,17 @@ describe('results', () => {
       h.dispatcher.onResult('sim-1', { t: 'result', actionId: `again-${i}`, ok: true });
     }
     expect(h.log.entries().filter((entry) => entry.kind === 'unrecognised_result')).toHaveLength(20);
+  });
+
+  it('moves a quiet body skip count onto the global skip count', () => {
+    const h = harness();
+    for (let i = 0; i < 12; i += 1) {
+      h.dispatcher.onResult('sim-1', { t: 'result', actionId: `missing-${i}`, ok: true });
+    }
+    expect(h.log.entries().filter((entry) => entry.kind === 'unrecognised_result')).toHaveLength(10);
+    h.advance(60_000);
+    h.dispatcher.onResult('sim-2', { t: 'result', actionId: 'other-body', ok: true });
+    expect(last(h.log, 'unrecognised_result')?.detail).toMatch(/skipped=2/);
   });
 });
 

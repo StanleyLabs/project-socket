@@ -1,7 +1,7 @@
 // The single path for actions. Checks, log writes and sendAct are direct calls.
 // Stop, overdue results and disconnects are left for later tasks.
 import { randomUUID } from 'node:crypto';
-import type { BrainToBody, Capability } from 'protocol';
+import type { BrainToBody, Capability, JsonSchema } from 'protocol';
 import { MAX_MESSAGE_BYTES } from 'protocol';
 import type { BrainClock } from '../clock.ts';
 import type { EventBus } from '../events/bus.ts';
@@ -101,8 +101,6 @@ type BodyLimit = {
   lastAt: number;
 };
 
-type SchemaCache = Map<string, z.ZodType>;
-
 function shorten(text: string): string {
   return text.length <= DETAIL_LIMIT ? text : text.slice(0, DETAIL_LIMIT);
 }
@@ -131,10 +129,9 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   const unknown = new Map<string, LiveAction>();
   const finished = new Map<string, LiveAction>();
   const finishedOrder: string[] = [];
-  const schemas = new Map<string, SchemaCache>();
+  const schemas = new WeakMap<object, z.ZodType | null>();
   const unsaved: PendingWrite[] = [];
   const bodyLimits = new Map<string, BodyLimit>();
-  const carriedBodySkips = new Map<string, number>();
   const globalTimes: number[] = [];
   let globalSkipped = 0;
   let logUnavailableSkips = 0;
@@ -338,24 +335,23 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     };
   };
 
-  const schemasFor = (bodyId: string, capabilities: Capability[]): SchemaCache => {
-    let cached = schemas.get(bodyId);
-    if (!cached) {
-      cached = new Map();
-      schemas.set(bodyId, cached);
+  const schemaFor = (params: JsonSchema): z.ZodType | undefined => {
+    if (schemas.has(params)) return schemas.get(params) ?? undefined;
+    try {
+      const compiled = compileCapabilitySchema(params);
+      schemas.set(params, compiled);
+      return compiled;
+    } catch (error) {
+      report(error);
+      schemas.set(params, null);
+      return undefined;
     }
-    for (const capability of capabilities) {
-      if (!cached.has(capability.name)) {
-        cached.set(capability.name, compileCapabilitySchema(capability.params));
-      }
-    }
-    return cached;
   };
 
   const pruneLimits = (now: number) => {
     for (const [bodyId, limit] of bodyLimits) {
       if (now - limit.lastAt >= ANOMALY_WINDOW_MS) {
-        if (limit.skipped > 0) carriedBodySkips.set(bodyId, (carriedBodySkips.get(bodyId) ?? 0) + limit.skipped);
+        globalSkipped += limit.skipped;
         bodyLimits.delete(bodyId);
       }
     }
@@ -380,8 +376,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       limit.lastAt = now;
       return;
     }
-    const skipped = limit.skipped + (carriedBodySkips.get(bodyId) ?? 0) + globalSkipped;
-    carriedBodySkips.delete(bodyId);
+    const skipped = limit.skipped + globalSkipped;
     const detail = withCode(undefined, [rest, skipped > 0 ? `skipped=${skipped}` : undefined].filter(Boolean).join(' '));
     save({
       kind,
@@ -435,21 +430,27 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       if (!options.runs.isActive(runId)) return refuse(action, 'run_ended');
 
       const body = options.bodies.lookup(bodyId);
-      if (!body) {
-        schemas.delete(bodyId);
-        return refuse(action, 'body_missing');
-      }
+      if (!body) return refuse(action, 'body_missing');
       if (!body.canTakeActions) return refuse(action, 'body_not_open');
 
       const declared = body.capabilities.find((item) => item.name === capability);
       if (!declared) return refuse(action, 'unknown_capability');
 
-      if (hasProtoKey(args)) return refuse(action, 'bad_arguments', '__proto__');
-      const json = toPlainJson(args);
+      let json: ReturnType<typeof toPlainJson>;
+      try {
+        if (hasProtoKey(args)) return refuse(action, 'bad_arguments', '__proto__');
+        json = toPlainJson(args);
+      } catch {
+        return refuse(action, 'bad_arguments', '(root)');
+      }
       if (!json.ok) return refuse(action, 'bad_arguments', '(root)');
-      if (hasProtoKey(json.args)) return refuse(action, 'bad_arguments', '__proto__');
-      const schema = schemasFor(bodyId, body.capabilities).get(capability);
-      if (!schema) return refuse(action, 'unknown_capability');
+      try {
+        if (hasProtoKey(json.args)) return refuse(action, 'bad_arguments', '__proto__');
+      } catch {
+        return refuse(action, 'bad_arguments', '(root)');
+      }
+      const schema = schemaFor(declared.params);
+      if (!schema) return refuse(action, 'internal_error');
       const checked = checkArgs(schema, json.args);
       if (!checked.ok) return refuse(action, 'bad_arguments', checked.detail);
 
