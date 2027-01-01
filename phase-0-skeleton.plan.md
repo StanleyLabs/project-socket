@@ -43,7 +43,7 @@ todos:
     status: completed
   - id: t14-policy
     content: "Task 14: Cedar permission check"
-    status: pending
+    status: completed
   - id: t15-action-machine
     content: "Task 15: Action state machine"
     status: pending
@@ -333,7 +333,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** a malformed `user_stop` still stops; invalid messages are logged without content and dropped; `progress` for a finished action or another body's action is ignored; results are still handled during a flood; a body that keeps sending invalid messages is disconnected; a wrong-body result arrives on `onResult` marked not open.
 - **Depends on:** 12
 
-### 14. Permission check
+### 14. Permission check (done)
 - **Goal:** one `decide()` returning `safe`, `ask` or `blocked`. It asks Cedar with `approved: false`, then `approved: true`. The final risk is the stricter of Cedar's answer and the body's declared risk.
 - **Files:** `apps/brain/policies/default.cedar`, `apps/brain/src/policy/cedar.ts`, `apps/brain/src/policy/decide.ts`, `apps/brain/test/decide.test.ts`
 - **Test:** no rule gives `blocked`; a body's `ask` is never lowered to `safe`; a broken policy file gives `blocked`.
