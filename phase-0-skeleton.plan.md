@@ -61,7 +61,7 @@ todos:
     status: completed
   - id: t20-brain-startup
     content: "Task 20: Brain startup"
-    status: pending
+    status: completed
   - id: t21-sim-machine
     content: "Task 21: Sim executor state machine"
     status: pending
@@ -388,7 +388,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** an overdue action stops only its own body and ends only the runs on it; its late result confirms but does not change the outcome; disconnect mid-action and during a stop; nothing replays.
 - **Depends on:** 18
 
-### 20. Brain startup
+### 20. Brain startup (done)
 - **Goal:** `startBrain()` connects the parts and exposes only start run, end run, request, stop, subscribe and close. There is no way to send a raw `act`. While any dispatcher log entry is waiting, call `flush()` every 100 ms. Call `checkOverdue()` every 100 ms.
 - **Files:** `apps/brain/src/brain.ts`, `apps/brain/src/main.ts`, `apps/brain/test/brain.test.ts`
 - **Test:** starts on a free port with a temporary `DATA_DIR`; takes the lock before anything else; closes cleanly with no open handles. A saved outcome is published without waiting for the next request.

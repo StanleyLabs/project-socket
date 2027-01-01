@@ -90,6 +90,7 @@ export type Dispatcher = {
   checkOverdue(): void;
   onDisconnect(bodyId: string): void;
   flush(): void;
+  waitingCount(): number;
 };
 
 type LiveAction = {
@@ -959,5 +960,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  return { request, onResult, onHeld, stop, checkOverdue, onDisconnect, flush };
+  const waitingCount = () => unsaved.length + (logUnavailableSkips > 0 ? 1 : 0) + (dropped > 0 ? 1 : 0);
+
+  return { request, onResult, onHeld, stop, checkOverdue, onDisconnect, flush, waitingCount };
 }
