@@ -253,6 +253,66 @@ db.close();
   });
 });
 
+describe('appendMany', () => {
+  it('saves a batch in order and returns the saved entries in that order', () => {
+    const log = openLog();
+    const saved = log.appendMany([
+      sent('act-1'),
+      outcome('act-1', 'succeeded', { detail: 'ok' }),
+      sent('act-2'),
+    ]);
+    expect(saved.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+    expect(saved.map((entry) => entry.kind)).toEqual(['sent', 'succeeded', 'sent']);
+    expect(saved.map((entry) => entry.actionId)).toEqual(['act-1', 'act-1', 'act-2']);
+    expect(log.entries()).toEqual(saved);
+  });
+
+  it('saves nothing when one entry is invalid, and the error says which entry', () => {
+    const log = openLog();
+    log.append(sent('keep-1'));
+    const before = log.entries();
+    let caught: unknown;
+    try {
+      log.appendMany([sent('act-1'), { kind: '' }, sent('act-2')]);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ActionLogError);
+    expect((caught as ActionLogError).code).toBe('invalid');
+    expect((caught as ActionLogError).message).toMatch(/entry 1/);
+    expect(log.entries()).toEqual(before);
+  });
+
+  it('saves nothing when a later entry in the batch is refused', () => {
+    const log = openLog();
+    log.append(sent('act-1'));
+    const before = log.entries();
+    let caught: unknown;
+    try {
+      log.appendMany([outcome('act-1', 'succeeded'), sent('act-1')]);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ActionLogError);
+    expect((caught as ActionLogError).code).toBe('invalid');
+    expect((caught as ActionLogError).message).toMatch(/entry 1/);
+    expect(log.entries()).toEqual(before);
+  });
+
+  it('keeps the same sync settings as append', () => {
+    const log = openLog();
+    const before = log.settings();
+    log.appendMany([sent('act-1'), outcome('act-1', 'succeeded')]);
+    expect(log.settings()).toEqual(before);
+    expect(before).toMatchObject({
+      synchronous: 3,
+      fullfsync: 1,
+      busyTimeout: 0,
+      journalMode: 'delete',
+    });
+  });
+});
+
 describe('append and read', () => {
   it('stores brain time, wall time and a sequence number, and reads back in sequence order', () => {
     let wall = 1_700_000_000_000;
@@ -599,6 +659,83 @@ setInterval(() => {}, 1000);
 });
 
 describe('crash safety', () => {
+  it('never leaves part of an appendMany batch after 20 force-quits', async () => {
+    const writer = writeTemp(
+      'batch-writer.mjs',
+      `import { openDataFolder } from ${JSON.stringify(pathToFileURL(dataFolderSrc).href)};
+import { createBrainClock } from ${JSON.stringify(pathToFileURL(clockSrc).href)};
+import { openActionLog } from ${JSON.stringify(pathToFileURL(actionLogSrc).href)};
+
+const dir = process.argv[2];
+const folder = openDataFolder(dir);
+const log = openActionLog(folder, createBrainClock());
+process.send({ kind: 'ready' });
+
+let n = 0;
+const timer = setInterval(() => {
+  n += 1;
+  const batch = [];
+  for (let i = 0; i < 5; i++) {
+    batch.push({ kind: 'refused', actionId: 'b' + n + '-' + i, bodyId: 'sim-1', runId: 'run-1' });
+  }
+  log.appendMany(batch);
+  process.send({ kind: 'confirmed', batch: n });
+}, 5);
+
+process.on('disconnect', () => {
+  clearInterval(timer);
+  log.close();
+  folder.close();
+  process.exit(0);
+});
+`,
+    );
+
+    for (let i = 0; i < 20; i++) {
+      const target = path.join(root, `batch-crash-${i}`);
+      mkdirSync(target);
+      const child = spawnChild(writer, [target]);
+      expect(await child.next()).toEqual({ kind: 'ready' });
+
+      const confirmed = new Set<number>();
+      const collect = (message: unknown) => {
+        const parsed = z.object({ kind: z.literal('confirmed'), batch: z.number() }).safeParse(message);
+        if (parsed.success) confirmed.add(parsed.data.batch);
+      };
+      child.child.on('message', collect);
+      const waitUntil = Date.now() + 2_000;
+      while (confirmed.size === 0 && Date.now() < waitUntil) await sleep(5);
+      expect(confirmed.size, `crash ${i} never confirmed a batch`).toBeGreaterThan(0);
+      await sleep(Math.random() * 40);
+      child.child.kill('SIGKILL');
+      await child.exited;
+      child.child.off('message', collect);
+
+      const folder = openFolder(target);
+      const log = openLog(folder);
+      const ids = new Set(log.entries().map((entry) => entry.actionId).filter((id): id is string => id !== null));
+      const batches = new Set<number>();
+      for (const id of ids) {
+        const match = /^b(\d+)-(\d+)$/.exec(id);
+        if (match) batches.add(Number(match[1]));
+      }
+      for (const batch of batches) {
+        for (let part = 0; part < 5; part++) {
+          expect(ids.has(`b${batch}-${part}`), `crash ${i} left a partial batch ${batch}`).toBe(true);
+        }
+      }
+      for (const batch of confirmed) {
+        for (let part = 0; part < 5; part++) {
+          expect(ids.has(`b${batch}-${part}`), `crash ${i} lost confirmed batch ${batch}`).toBe(true);
+        }
+      }
+      log.close();
+      logs = [];
+      folder.close();
+      folders = [];
+    }
+  }, 90_000);
+
   it('keeps every confirmed write after 50 force-quits, and marks unfinished actions unknown once', async () => {
     const writer = writeTemp(
       'writer.mjs',

@@ -8,7 +8,7 @@ import { createRuns } from '../src/actions/runs.ts';
 import { createBrainClock, type BrainClock } from '../src/clock.ts';
 import { openDataFolder, type DataFolder } from '../src/data-folder.ts';
 import { createEventBus, type EventBus } from '../src/events/bus.ts';
-import { openActionLog, type ActionLog, type NewLogEntry } from '../src/log/action-log.ts';
+import { openActionLog, type ActionLog, type LogEntry, type NewLogEntry } from '../src/log/action-log.ts';
 import { loadPolicy } from '../src/policy/cedar.ts';
 import { createDispatcher, type BodyLink, type Dispatcher } from '../src/actions/dispatcher.ts';
 import {
@@ -68,6 +68,42 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function hello(bodyId: string) {
   return { t: 'hello' as const, protocolVersion: 1, bodyId, kind: 'sim' as const, capabilities: [CAPABILITY] };
+}
+
+function memoryLog(): ActionLog {
+  const stored: LogEntry[] = [];
+  let seq = 0;
+  const append = (entry: NewLogEntry): LogEntry => {
+    seq += 1;
+    const row: LogEntry = {
+      seq,
+      brainTime: 0,
+      wallTime: '',
+      kind: entry.kind,
+      actionId: entry.actionId ?? null,
+      bodyId: entry.bodyId ?? null,
+      runId: entry.runId ?? null,
+      capability: entry.capability ?? null,
+      args: entry.args ?? null,
+      detail: entry.detail ?? null,
+    };
+    stored.push(row);
+    return row;
+  };
+  return {
+    path: 'memory',
+    append,
+    appendMany(entries: NewLogEntry[]) {
+      return entries.map((entry) => append(entry));
+    },
+    entries() {
+      return stored;
+    },
+    settings() {
+      throw new Error('memory log has no settings');
+    },
+    close() {},
+  };
 }
 
 function createFakeClock(start = START) {
@@ -197,12 +233,13 @@ async function startHarness(options?: {
   realTime?: boolean;
   failLog?: boolean;
   throwOnStop?: string;
+  memoryLog?: boolean;
 }): Promise<Harness> {
   const dir = mkdtempSync(path.join(tmpdir(), 'stop-resume-'));
   const folder = openDataFolder(dir);
   const fake = createFakeClock();
   const clock = options?.realTime ? createBrainClock() : fake.clock;
-  const log = openActionLog(folder, clock);
+  const log = options?.memoryLog ? memoryLog() : openActionLog(folder, clock);
   const fakeTimers = createFakeTimers();
   const timers: FakeTimers | ServerTimers = options?.realTime
     ? {
@@ -286,6 +323,11 @@ async function startHarness(options?: {
         order.push(`log:${entry.kind}`);
         if (options?.failLog) throw new Error(`log write failed for ${entry.kind}`);
         return log.append(entry);
+      },
+      appendMany(entries) {
+        for (const entry of entries) order.push(`log:${entry.kind}`);
+        if (options?.failLog) throw new Error(`log write failed for ${entries[0]?.kind ?? 'batch'}`);
+        return log.appendMany(entries);
       },
     },
     bus,
@@ -679,7 +721,7 @@ describe('stop and resume', () => {
   });
 
   it('sends stop to 20 bodies with 1000 open actions within 1 second', async () => {
-    await startHarness({ realTime: true });
+    await startHarness({ realTime: true, memoryLog: true });
     const bodyCount = 20;
     const actionCount = 1000;
     const sockets: WebSocket[] = [];

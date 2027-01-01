@@ -85,9 +85,30 @@ function memoryLog() {
       stored.push(row);
       return row;
     },
+    appendMany(entries: NewLogEntry[]) {
+      if (fail) throw new ActionLogError('write_failed', 'forced write_failed');
+      return entries.map((entry) => {
+        seq += 1;
+        const row: LogEntry = {
+          seq,
+          brainTime: 0,
+          wallTime: '',
+          kind: entry.kind,
+          actionId: entry.actionId ?? null,
+          bodyId: entry.bodyId ?? null,
+          runId: entry.runId ?? null,
+          capability: entry.capability ?? null,
+          args: entry.args ?? null,
+          detail: entry.detail ?? null,
+        };
+        stored.push(row);
+        return row;
+      });
+    },
     entries() {
       return stored;
     },
+    manyCalls: [] as NewLogEntry[][],
   };
 }
 
@@ -181,6 +202,12 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
   log.append = (entry: NewLogEntry) => {
     order.push(`log:${entry.kind}`);
     return originalAppend(entry);
+  };
+  const originalAppendMany = log.appendMany.bind(log);
+  log.appendMany = (entries: NewLogEntry[]) => {
+    log.manyCalls.push(entries);
+    for (const entry of entries) order.push(`log:${entry.kind}`);
+    return originalAppendMany(entries);
   };
 
   const dispatcher = createDispatcher({
@@ -438,20 +465,20 @@ describe('dispatcher stop', () => {
     );
   });
 
-  it('resolves 100 held actions as unknown at once and writes at most 20 unknown logs before flush', async () => {
+  it('resolves 100 held actions as unknown at once and saves every unknown log in one batch', async () => {
     const h = harness();
     const pending = Array.from({ length: 100 }, () => request(h));
     expect(h.sent).toHaveLength(100);
     h.dispatcher.stop({ source: 'brain' });
     const writesBefore = h.log.entries().length;
+    const manyBefore = h.log.manyCalls.length;
     h.hold('sim-1');
     const unknownWrites = h.log.entries().slice(writesBefore).filter((entry) => entry.kind === 'unknown');
-    expect(unknownWrites.length).toBeLessThanOrEqual(20);
+    expect(unknownWrites).toHaveLength(100);
+    expect(h.log.manyCalls.length).toBe(manyBefore + 1);
+    expect(h.log.manyCalls.at(-1)?.filter((entry) => entry.kind === 'unknown')).toHaveLength(100);
     for (const item of pending) {
       await expect(item.outcome).resolves.toMatchObject({ outcome: 'unknown' });
-    }
-    for (let i = 0; i < 10 && h.log.entries().filter((entry) => entry.kind === 'unknown').length < 100; i += 1) {
-      h.dispatcher.flush();
     }
     expect(h.log.entries().filter((entry) => entry.kind === 'unknown')).toHaveLength(100);
   });

@@ -22,7 +22,7 @@ import type { z } from 'zod';
 type Act = Extract<BrainToBody, { t: 'act' }>;
 type ResultMessage = { t: 'result'; actionId: string; ok: boolean; code?: string; detail?: string };
 
-export const FLUSH_LIMIT = 20;
+export const FLUSH_LIMIT = 200;
 export const MAX_UNSAVED = 1000;
 export const FINISHED_LIMIT = 1000;
 export const ANOMALY_PER_BODY = 10;
@@ -31,7 +31,6 @@ export const ANOMALY_WINDOW_MS = 60_000;
 export const MAX_EXPIRY_AHEAD_MS = 10 * 60 * 1000;
 export const STOP_LOG_LIMIT = 20;
 export const STOP_LOG_WINDOW_MS = 60_000;
-export const HOLD_LOG_LIMIT = 20;
 const DETAIL_LIMIT = 500;
 const CAPABILITY_LIMIT = 64;
 const ID_LIMIT = 128;
@@ -58,6 +57,7 @@ export type StopNotice = {
 
 export type DispatcherLog = {
   append(entry: NewLogEntry): { seq: number };
+  appendMany(entries: NewLogEntry[]): { seq: number }[];
 };
 
 export type ActionResult = {
@@ -132,6 +132,17 @@ function withCode(code: string | undefined, rest?: string): string | undefined {
 
 function isInvalid(error: unknown): boolean {
   return error instanceof ActionLogError && error.code === 'invalid';
+}
+
+function invalidIndex(error: unknown, size: number): number | undefined {
+  if (!(error instanceof ActionLogError) || error.code !== 'invalid') return undefined;
+  if (typeof error.index === 'number' && Number.isInteger(error.index) && error.index >= 0 && error.index < size) {
+    return error.index;
+  }
+  const match = /\bentry (\d+)\b/.exec(error.message);
+  if (!match) return undefined;
+  const index = Number(match[1]);
+  return Number.isInteger(index) && index >= 0 && index < size ? index : undefined;
 }
 
 function utf8Size(text: string): number {
@@ -229,24 +240,83 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     return true;
   };
 
-  const flush = () => {
-    let written = 0;
-    while (unsaved.length > 0 && written < FLUSH_LIMIT) {
-      const next = unsaved[0]!;
+  const publishSaved = (batch: PendingWrite[], stored: { seq: number }[]) => {
+    for (let i = 0; i < batch.length; i += 1) batch[i]!.publish?.(stored[i]!.seq);
+  };
+
+  const saveOneByOne = (batch: PendingWrite[]): PendingWrite[] | null => {
+    const leftover: PendingWrite[] = [];
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i]!;
       try {
-        const stored = options.log.append(next.entry);
-        unsaved.shift();
-        written += 1;
-        next.publish?.(stored.seq);
+        const stored = options.log.append(item.entry);
+        item.publish?.(stored.seq);
       } catch (error) {
         if (isInvalid(error)) {
           report(error);
-          unsaved.shift();
+          continue;
+        }
+        report(error);
+        leftover.push(item, ...batch.slice(i + 1));
+        blocked = true;
+        return leftover;
+      }
+    }
+    return leftover;
+  };
+
+  const saveBatch = (batch: PendingWrite[]): PendingWrite[] => {
+    let remaining = batch;
+    while (remaining.length > 0) {
+      try {
+        const stored = options.log.appendMany(remaining.map((item) => item.entry));
+        publishSaved(remaining, stored);
+        return [];
+      } catch (error) {
+        if (isInvalid(error)) {
+          report(error);
+          const index = invalidIndex(error, remaining.length);
+          if (index === undefined) return saveOneByOne(remaining) ?? remaining;
+          remaining = remaining.filter((_, i) => i !== index);
           continue;
         }
         report(error);
         blocked = true;
-        return;
+        return remaining;
+      }
+    }
+    return [];
+  };
+
+  const flush = () => {
+    if (unsaved.length > 0) {
+      let size = Math.min(FLUSH_LIMIT, unsaved.length);
+      while (size > 0) {
+        const batch = unsaved.slice(0, size);
+        try {
+          const stored = options.log.appendMany(batch.map((item) => item.entry));
+          unsaved.splice(0, size);
+          publishSaved(batch, stored);
+          break;
+        } catch (error) {
+          if (isInvalid(error)) {
+            report(error);
+            const index = invalidIndex(error, size);
+            if (index === undefined) {
+              const leftover = saveOneByOne(batch);
+              unsaved.splice(0, size);
+              if (leftover && leftover.length > 0) unsaved.unshift(...leftover);
+              if (blocked) return;
+              break;
+            }
+            unsaved.splice(index, 1);
+            size -= 1;
+            continue;
+          }
+          report(error);
+          blocked = true;
+          return;
+        }
       }
     }
     if (unsaved.length > 0) {
@@ -620,7 +690,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     }
   };
 
-  const finishUnknownNow = (action: LiveAction, writeNow: boolean) => {
+  const unknownWrite = (action: LiveAction): PendingWrite => {
     const result: ActionResult = { outcome: 'unknown' };
     const entry: NewLogEntry = {
       kind: 'unknown',
@@ -641,35 +711,26 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
     settle(action, result);
     open.delete(action.actionId);
     unknown.set(action.actionId, action);
-    if (writeNow && unsaved.length === 0 && !blocked) {
-      try {
-        const stored = options.log.append(entry);
-        publishFinished(stored.seq);
-        return;
-      } catch (error) {
-        if (isInvalid(error)) {
-          report(error);
-          return;
-        }
-        report(error);
-        blocked = true;
-      }
-    }
-    queueWrite({ entry, publish: publishFinished });
+    return { entry, publish: publishFinished };
   };
 
   const onHeld = (bodyId: string) => {
     try {
       const heldActions = [...open.values()].filter((action) => action.bodyId === bodyId);
-      let written = 0;
+      const pending: PendingWrite[] = [];
       for (const action of heldActions) {
         const state = actionState(action.snapshot);
         if (state === 'sent') apply(action, { type: 'stop' });
         if (actionState(action.snapshot) === 'stopping') apply(action, { type: 'stopTimeout' });
         if (actionState(action.snapshot) !== 'unknown') continue;
-        finishUnknownNow(action, written < HOLD_LOG_LIMIT);
-        written += 1;
+        pending.push(unknownWrite(action));
       }
+      if (pending.length === 0) return;
+      if (unsaved.length > 0 || blocked) {
+        for (const item of pending) queueWrite(item);
+        return;
+      }
+      for (const item of saveBatch(pending)) queueWrite(item);
     } catch (error) {
       report(error);
     }

@@ -99,6 +99,9 @@ function memoryLog() {
       stored.push(row);
       return row;
     },
+    appendMany(entries: { kind: string; actionId?: string; bodyId?: string; runId?: string; capability?: string; args?: unknown; detail?: string }[]) {
+      return entries.map((entry) => this.append(entry));
+    },
     entries() {
       return stored;
     },

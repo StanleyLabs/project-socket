@@ -69,32 +69,63 @@ function memoryLog() {
       stored.push(row);
       return row;
     },
+    appendMany(entries: NewLogEntry[]) {
+      return entries.map((entry) => this.append(entry));
+    },
   };
 }
 
-function wrapLog(real: { append(entry: NewLogEntry): { seq: number }; entries(): LogEntry[] }) {
+function wrapLog(real: {
+  append(entry: NewLogEntry): { seq: number };
+  appendMany?(entries: NewLogEntry[]): { seq: number }[];
+  entries(): LogEntry[];
+}) {
   let fail: ActionLogErrorCode | null = null;
   let failKind: string | null = null;
+  let failIndex: number | null = null;
   const written: NewLogEntry[] = [];
+  const manyCalls: NewLogEntry[][] = [];
+  const failIfNeeded = (entry: NewLogEntry, index: number) => {
+    if (!fail) return;
+    if (failKind !== null && entry.kind !== failKind) return;
+    if (failIndex !== null && index !== failIndex) return;
+    const error = new ActionLogError(fail, `forced ${fail} on entry ${index}`);
+    (error as ActionLogError & { index: number }).index = index;
+    if (fail === 'invalid' && failIndex !== null) {
+      fail = null;
+      failKind = null;
+      failIndex = null;
+    }
+    throw error;
+  };
   const log: DispatcherLog = {
     append(entry) {
-      if (fail && (failKind === null || entry.kind === failKind)) {
-        throw new ActionLogError(fail, `forced ${fail}`);
-      }
+      failIfNeeded(entry, 0);
       written.push(entry);
       return real.append(entry);
+    },
+    appendMany(entries) {
+      manyCalls.push(entries);
+      for (let i = 0; i < entries.length; i += 1) failIfNeeded(entries[i]!, i);
+      const saved =
+        typeof real.appendMany === 'function' ? real.appendMany(entries) : entries.map((entry) => real.append(entry));
+      written.push(...entries);
+      return saved;
     },
   };
   return {
     log,
     written,
-    failNext(code: ActionLogErrorCode, kind: string | null = null) {
+    manyCalls,
+    failNext(code: ActionLogErrorCode, kind: string | null = null, index: number | null = null) {
       fail = code;
       failKind = kind;
+      failIndex = index;
     },
     allow() {
       fail = null;
       failKind = null;
+      failIndex = null;
     },
   };
 }
@@ -228,21 +259,60 @@ describe('log failure', () => {
     expect(outcomes.map((entry) => entry.actionId)).toEqual([first.actionId, second.actionId]);
   });
 
-  it('writes at most 20 waiting entries per flush, and refuses while any remain', async () => {
+  it('writes at most 200 waiting entries per flush, and refuses while any remain', async () => {
     const h = harness();
     const pending = [];
-    for (let i = 0; i < 21; i += 1) pending.push(h.request());
+    for (let i = 0; i < 201; i += 1) pending.push(h.request());
     h.wrapped.failNext('write_failed');
     for (const item of pending) {
       h.dispatcher.onResult('sim-1', { t: 'result', actionId: item.actionId, ok: true });
       await item.outcome;
     }
     h.wrapped.allow();
+    const manyBefore = h.wrapped.manyCalls.length;
     const blocked = h.request();
     await expect(blocked.outcome).resolves.toMatchObject({ outcome: 'refused', code: 'log_unavailable' });
-    expect(h.real.entries().filter((entry) => entry.kind === 'succeeded')).toHaveLength(20);
+    expect(h.real.entries().filter((entry) => entry.kind === 'succeeded')).toHaveLength(200);
+    expect(h.wrapped.manyCalls.length).toBeGreaterThan(manyBefore);
+    expect(h.wrapped.manyCalls.at(-1)).toHaveLength(200);
     h.dispatcher.flush();
-    expect(h.real.entries().filter((entry) => entry.kind === 'succeeded')).toHaveLength(21);
+    expect(h.real.entries().filter((entry) => entry.kind === 'succeeded')).toHaveLength(201);
+  });
+
+  it('drops an invalid waiting entry, reports it, and saves the rest of the batch', async () => {
+    const h = harness();
+    const pending = [];
+    for (let i = 0; i < 3; i += 1) pending.push(h.request());
+    h.wrapped.failNext('write_failed');
+    for (const item of pending) {
+      h.dispatcher.onResult('sim-1', { t: 'result', actionId: item.actionId, ok: true });
+      await item.outcome;
+    }
+    h.wrapped.failNext('invalid', 'succeeded', 1);
+    const errorsBefore = h.errors.length;
+    h.dispatcher.flush();
+    expect(h.errors.length).toBeGreaterThan(errorsBefore);
+    const saved = h.real.entries().filter((entry) => entry.kind === 'succeeded').map((entry) => entry.actionId);
+    expect(saved).toEqual([pending[0]!.actionId, pending[2]!.actionId]);
+    expect(h.wrapped.manyCalls.some((batch) => batch.length === 3)).toBe(true);
+  });
+
+  it('queues a failed batch in order', async () => {
+    const h = harness();
+    const pending = [];
+    for (let i = 0; i < 3; i += 1) pending.push(h.request());
+    h.wrapped.failNext('write_failed');
+    for (const item of pending) {
+      h.dispatcher.onResult('sim-1', { t: 'result', actionId: item.actionId, ok: true });
+      await item.outcome;
+    }
+    h.dispatcher.flush();
+    expect(h.real.entries().filter((entry) => entry.kind === 'succeeded')).toHaveLength(0);
+    expect(h.wrapped.manyCalls.some((batch) => batch.length === 3)).toBe(true);
+    h.wrapped.allow();
+    h.dispatcher.flush();
+    const saved = h.real.entries().filter((entry) => entry.kind === 'succeeded').map((entry) => entry.actionId);
+    expect(saved).toEqual(pending.map((item) => item.actionId));
   });
 
   it('keeps at most 1000 unsaved entries, reports the overflow, and writes the dropped count later', async () => {

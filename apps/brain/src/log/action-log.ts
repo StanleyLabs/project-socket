@@ -72,17 +72,20 @@ export type ActionLogErrorCode = 'locked' | 'damaged' | 'unknown_schema' | 'writ
 
 export class ActionLogError extends Error {
   readonly code: ActionLogErrorCode;
+  readonly index?: number;
 
-  constructor(code: ActionLogErrorCode, message: string, options?: ErrorOptions) {
+  constructor(code: ActionLogErrorCode, message: string, options?: ErrorOptions & { index?: number }) {
     super(message, options);
     this.name = 'ActionLogError';
     this.code = code;
+    if (options?.index !== undefined) this.index = options.index;
   }
 }
 
 export type ActionLog = {
   readonly path: string;
   append(entry: NewLogEntry): LogEntry;
+  appendMany(entries: NewLogEntry[]): LogEntry[];
   entries(): LogEntry[];
   settings(): LogSettings;
   close(): void;
@@ -376,6 +379,34 @@ function nextSeq(db: DatabaseSync): number {
   return Number(row?.['seq'] ?? 0) + 1;
 }
 
+function invalidEntry(message: string, index?: number, cause?: unknown): ActionLogError {
+  return new ActionLogError('invalid', message, {
+    ...(cause !== undefined ? { cause } : {}),
+    ...(index !== undefined ? { index } : {}),
+  });
+}
+
+function parseNewEntry(raw: unknown, index?: number): NewLogEntry {
+  const which = index === undefined ? 'The action log entry' : `The action log entry ${index}`;
+  const parsed = newEntrySchema.safeParse(raw);
+  if (!parsed.success) {
+    throw invalidEntry(`${which} is invalid: ${parsed.error.issues[0]?.message ?? 'bad entry'}.`, index);
+  }
+  const entry = parsed.data;
+  if ((entry.kind === 'sent' || OUTCOMES.has(entry.kind)) && !entry.actionId) {
+    throw invalidEntry(
+      index === undefined ? `A ${entry.kind} entry needs an actionId.` : `${which} is invalid: a ${entry.kind} entry needs an actionId.`,
+      index,
+    );
+  }
+  return entry;
+}
+
+function refusedEntry(error: unknown, index?: number): ActionLogError {
+  const which = index === undefined ? 'the entry' : `entry ${index}`;
+  return invalidEntry(`The action log refused ${which}: ${describe(error)}.`, index, error);
+}
+
 function insertEntry(db: DatabaseSync, clock: BrainClock, entry: NewLogEntry): LogEntry {
   const seq = nextSeq(db);
   const brainTime = clock.now();
@@ -491,14 +522,7 @@ export function openActionLog(folder: DataFolder, clock: BrainClock): ActionLog 
     path: file,
     append(raw) {
       ensureOpen();
-      const parsed = newEntrySchema.safeParse(raw);
-      if (!parsed.success) {
-        throw new ActionLogError('invalid', `The action log entry is invalid: ${parsed.error.issues[0]?.message ?? 'bad entry'}.`);
-      }
-      const entry = parsed.data;
-      if ((entry.kind === 'sent' || OUTCOMES.has(entry.kind)) && !entry.actionId) {
-        throw new ActionLogError('invalid', `A ${entry.kind} entry needs an actionId.`);
-      }
+      const entry = parseNewEntry(raw);
       try {
         db.exec('BEGIN IMMEDIATE');
         const stored = insertEntry(db, clock, entry);
@@ -512,7 +536,37 @@ export function openActionLog(folder: DataFolder, clock: BrainClock): ActionLog 
         }
         if (error instanceof ActionLogError) throw error;
         if (sqliteCode(error) === SQLITE_CONSTRAINT || /already exists|cannot be/i.test(describe(error))) {
-          throw new ActionLogError('invalid', `The action log refused the entry: ${describe(error)}.`, { cause: error });
+          throw refusedEntry(error);
+        }
+        throw writeFailed(file, error);
+      }
+    },
+    appendMany(raws) {
+      ensureOpen();
+      if (!Array.isArray(raws)) {
+        throw invalidEntry('The action log batch is invalid: expected a list of entries.');
+      }
+      const entries = raws.map((raw, index) => parseNewEntry(raw, index));
+      if (entries.length === 0) return [];
+      let failedAt: number | undefined;
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const stored: LogEntry[] = [];
+        for (let index = 0; index < entries.length; index += 1) {
+          failedAt = index;
+          stored.push(insertEntry(db, clock, entries[index]!));
+        }
+        db.exec('COMMIT');
+        return stored;
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Report the original failure.
+        }
+        if (error instanceof ActionLogError) throw error;
+        if (sqliteCode(error) === SQLITE_CONSTRAINT || /already exists|cannot be/i.test(describe(error))) {
+          throw refusedEntry(error, failedAt);
         }
         throw writeFailed(file, error);
       }
