@@ -49,7 +49,7 @@ todos:
     status: completed
   - id: t16-runs
     content: "Task 16: Runs"
-    status: pending
+    status: completed
   - id: t17-dispatcher
     content: "Task 17: Dispatcher - send, refuse, expire and log failure"
     status: pending
@@ -352,7 +352,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Docs:** Add this machine to docs/state-machines.md.
 - **Depends on:** 8
 
-### 16. Runs
+### 16. Runs (done)
 - **Goal:** start and end runs, and answer whether a run is still active. Only active runs are kept, so an unknown run counts as ended.
 - **Files:** `apps/brain/src/actions/runs.ts`, `apps/brain/test/runs.test.ts`
 - **Test:** ending all runs; ending only the runs with open actions on one body; an ended or unknown run is never active again.
