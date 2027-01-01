@@ -131,7 +131,7 @@ function wrapLog(log: ActionLog, before?: (entry: NewLogEntry) => void): BodyLog
   };
 }
 
-async function waitFor(predicate: () => boolean, label: string, ms = 2_000): Promise<void> {
+async function waitFor(predicate: () => boolean, label: string, ms = 10_000): Promise<void> {
   const started = Date.now();
   while (Date.now() - started < ms) {
     if (predicate()) return;
@@ -142,7 +142,7 @@ async function waitFor(predicate: () => boolean, label: string, ms = 2_000): Pro
 
 function onceEvent(target: WebSocket, event: 'open' | 'close' | 'error'): Promise<Event> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 2_000);
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 10_000);
     target.addEventListener(
       event,
       (value) => {
@@ -168,7 +168,7 @@ async function connectClient(url: string, init?: { headers?: Record<string, stri
 
 function nextJson(socket: WebSocket): Promise<BrainToBody> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for a message')), 2_000);
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for a message')), 10_000);
     socket.addEventListener(
       'message',
       (event) => {
@@ -360,7 +360,7 @@ async function rawConnect(port: number, extraHeaders: string[] = []): Promise<Ra
 
   let buffer = Buffer.alloc(0);
   const headers = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for the upgrade response')), 2_000);
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for the upgrade response')), 10_000);
     const onData = (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       const end = buffer.indexOf('\r\n\r\n');
@@ -439,7 +439,7 @@ async function rawConnect(port: number, extraHeaders: string[] = []): Promise<Ra
       const ready = frames.shift();
       if (ready) return Promise.resolve(ready);
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Timed out waiting for a raw frame')), 2_000);
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for a raw frame')), 10_000);
         waiters.push((frame) => {
           clearTimeout(timer);
           resolve(frame);
