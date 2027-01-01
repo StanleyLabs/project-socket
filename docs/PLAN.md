@@ -569,6 +569,7 @@ There is no approval screen yet, so every step of the skill must be on a reviewe
 - The window preview shows an app hidden behind other windows, and privacy mode hides it.
 - He can point at a named button with an overlay marker.
 - Privacy mode stops capture, confirmed in the log.
+- The policy file is checked against a Cedar schema at startup, so a misspelled capability or field blocks everything instead of silently doing nothing.
 
 ### Phase 3: Hands on the desktop
 

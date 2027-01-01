@@ -46,7 +46,7 @@ todos:
     status: completed
   - id: t15-action-machine
     content: "Task 15: Action state machine"
-    status: pending
+    status: completed
   - id: t16-runs
     content: "Task 16: Runs"
     status: pending
@@ -174,7 +174,8 @@ stateDiagram-v2
   sent --> failed: result failed
   sent --> expired: result code expired
   sent --> stopped: result code stopped
-  sent --> unknown: overdue or disconnect
+  sent --> unknown: overdue, disconnect, or sendFailed
+  sent --> refused: notSent
   sent --> stopping: stop
   stopping --> succeeded: result ok
   stopping --> failed: result failed
@@ -183,9 +184,14 @@ stateDiagram-v2
   stopping --> unknown: 500 ms passed or disconnect
 ```
 
-- The action becomes `sent` after the log write and just before the network send. If that send throws, the outcome is `unknown`, not `refused`.
-- Final states ignore every event. A later result is logged as `duplicate_result` if one was already counted, otherwise as `late_result`.
+- Events: `checksPassed`, `checkFailed`, `pastExpiry`, `logSaved`, `logWriteFailed`, `sendFailed`, `notSent`, `result`, `overdue`, `stop`, `stopTimeout`, `disconnect`.
+- The action becomes `sent` after the log write and just before the network send, and that step returns a `send` effect. If that send throws, `sendFailed` makes the outcome `unknown`, not `refused`, with code `send_failed` unless the event names another code. If the server reports `notSent`, the outcome is `refused` with code `not_sent`, because the body never got it.
+- Every ended action returns exactly one `finish` effect, with its outcome and any code and detail. `checkFailed` always carries a code. `logWriteFailed` defaults to `log_unavailable`. Other ending events may carry an optional code and detail.
+- A result with `ok` false becomes `expired` or `stopped` only for those exact codes. Any other code, or no code, is `failed`.
+- A result in `requested` or `ready` changes nothing and returns `unexpectedResult`.
+- Final states ignore every event except a result. A later result is logged as `duplicate_result` if one was already counted, otherwise as `late_result`. The machine returns `lateResult` or `duplicateResult` for those cases.
 - A `late_result` never changes the outcome, but it does confirm that the work has ended.
+- `overdue` matters only in `sent`. `stopTimeout` matters only in `stopping`. A second `stop` changes nothing.
 
 **Body connection**
 
@@ -339,7 +345,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** no rule gives `blocked`; a body's `ask` is never lowered to `safe`; a broken policy file gives `blocked`.
 - **Depends on:** 8
 
-### 15. Action machine
+### 15. Action machine (done)
 - **Goal:** the action lifecycle as a pure machine.
 - **Files:** `apps/brain/src/actions/action.machine.ts`, `apps/brain/test/action.machine.test.ts`
 - **Test:** every event in all ten states, generated from the full list so none can be missed, including late and duplicate results in each final state.

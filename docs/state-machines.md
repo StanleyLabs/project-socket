@@ -71,7 +71,87 @@ back into the project.
 
 ## Action
 
-Added in task 15.
+Code: `apps/brain/src/actions/action.machine.ts`
+
+It tracks one action from the moment it is requested until it has exactly one
+outcome. Each action gets its own copy. Its main job is to answer: has this
+action ended, and if so, how?
+
+```mermaid
+stateDiagram-v2
+  [*] --> requested
+  requested --> ready: checksPassed
+  requested --> refused: checkFailed
+  requested --> expired: pastExpiry
+  requested --> stopped: stop or disconnect
+  ready --> sent: logSaved
+  ready --> refused: logWriteFailed
+  ready --> expired: pastExpiry
+  ready --> stopped: stop or disconnect
+  sent --> succeeded: result ok
+  sent --> failed: result failed
+  sent --> expired: result code expired
+  sent --> stopped: result code stopped
+  sent --> unknown: overdue, disconnect, or sendFailed
+  sent --> refused: notSent
+  sent --> stopping: stop
+  stopping --> succeeded: result ok
+  stopping --> failed: result failed
+  stopping --> expired: result code expired
+  stopping --> stopped: result code stopped
+  stopping --> unknown: stopTimeout or disconnect
+```
+
+The machine has no timers. The caller sends `overdue` when a sent action is
+past its expiry plus 1 second, and `stopTimeout` after 500 ms of stopping.
+
+| State | Meaning |
+|---|---|
+| `requested` | Waiting for the checks |
+| `ready` | Checks passed. Waiting for the log write |
+| `sent` | Log saved. The caller should send it to the body |
+| `stopping` | Stop was asked after it was sent. Waiting for the body to confirm |
+| `succeeded` | The body reported success |
+| `failed` | The body reported failure |
+| `refused` | It was never delivered, because a check failed, the log write failed, or the body never got it |
+| `expired` | It ran out of time |
+| `stopped` | It was stopped before send, or the body confirmed it stopped |
+| `unknown` | It was sent, but its effect cannot be confirmed |
+
+Good to know:
+
+- Saving the log entry moves `ready` to `sent` and returns a `send` effect.
+  The caller then sends. If that send throws, `sendFailed` makes the outcome
+  `unknown`, with code `send_failed` unless the event names another code. If
+  the server reports `notSent`, the outcome is `refused` with code `not_sent`,
+  because the body never got it.
+- Every ended action returns exactly one `finish` effect, with its outcome
+  and any code and detail. `checkFailed` must carry a code. `logWriteFailed`
+  defaults to `log_unavailable`.
+- A result with `ok` false is `expired` or `stopped` only for those exact
+  codes. Any other code, or no code, is `failed`.
+- A result in `requested` or `ready` changes nothing and returns
+  `unexpectedResult`.
+- After the end, a result never changes the outcome. The first one is
+  `lateResult` if no result was counted before, and it means the work has
+  ended. Any after that is `duplicateResult`.
+- `overdue` matters only in `sent`. `stopTimeout` matters only in `stopping`.
+  A second stop in `stopping` changes nothing.
+- The machine only decides. It returns effects such as `send` or `finish`,
+  and the caller carries them out.
+
+### Example: stopping while the body is still working
+
+1. The action goes from `sent` to `stopping`.
+2. If the body reports `stopped`, the outcome is `stopped`.
+3. If 500 ms pass first, the outcome is `unknown`. A later result does not
+   change that, but `lateResult` confirms the work has ended.
+
+### See it in Stately
+
+Open https://stately.ai/editor, choose New machine, and load
+`action.machine.ts`. Use it for viewing only. Do not export code from it
+back into the project.
 
 ## Sim executor
 
