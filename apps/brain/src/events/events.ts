@@ -1,6 +1,6 @@
 // Facts the event bus may carry. Commands never use these types: act, stop,
 // permission checks and log writes are direct calls.
-import type { BodyToBrain, BrainToBody, ResultCode } from 'protocol';
+import type { BodyToBrain, BrainToBody } from 'protocol';
 
 type Hello = Extract<BodyToBrain, { t: 'hello' }>;
 type Progress = Extract<BodyToBrain, { t: 'progress' }>;
@@ -41,7 +41,7 @@ export type BrainEventMap = {
     bodyId: Hello['bodyId'];
     runId: string;
     outcome: 'succeeded' | 'failed' | 'refused' | 'expired' | 'stopped' | 'unknown';
-    code?: ResultCode;
+    code?: string;
     detail?: Result['detail'];
   };
   stopRequested: {

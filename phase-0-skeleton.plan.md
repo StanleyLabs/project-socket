@@ -52,7 +52,7 @@ todos:
     status: completed
   - id: t17-dispatcher
     content: "Task 17: Dispatcher - send, refuse, expire and log failure"
-    status: pending
+    status: completed
   - id: t18-stop
     content: "Task 18: Dispatcher - stop and resume"
     status: pending
@@ -360,16 +360,19 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 
 ### 17. Dispatcher: send, refuse, expire
 - **Goal:** the single path for actions. It feeds events to the action machine and runs the effects. It logs, then publishes.
-- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/actions/args.ts`, `apps/brain/test/dispatcher.test.ts`, `apps/brain/test/log-failure.test.ts`
+- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/actions/args.ts`, `apps/brain/test/dispatcher.test.ts`, `apps/brain/test/log-failure.test.ts`. `apps/brain/src/events/events.ts` may widen `actionFinished.code` so refusal codes fit.
 - **Test:** with a fake body link and fake clock:
   - success, ended run, unknown capability, bad arguments, no policy, needs approval, already expired, late and duplicate results, wrong-body results logged and ignored
   - a failed log write sends nothing, blocks later requests, and clears once writing works again
   - a subscriber that throws, rejects or never finishes does not change an outcome
 - **Depends on:** 13, 14, 15, 16
+- **Checks, in order:** unsaved log, run, body missing or not open, capability, args, 64 KB act size, policy, expiry. `ask` is `needs_approval`. `expiresAt` must be a whole number, at most 10 minutes ahead; equal to now has already expired.
+- **Log:** `flush()` writes at most 20 waiting entries. If any remain, new requests are `log_unavailable`. At most 1000 unsaved entries; extras are dropped and counted. An `invalid` log error is reported and does not block; an invalid `sent` entry is `internal_error`. Detail starts with the code. Empty names become `(empty)`; capability names and IDs are shortened to the log limits.
+- **Results:** keep unknown actions until a late result or disconnect. Remember the last 1000 other finished actions. At most 10 late, duplicate, wrong-body or unrecognised results a minute per body, and 50 a minute across all bodies.
 
 ### 18. Dispatcher: stop and resume
 - **Goal:** the stop rules above.
-- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/test/stop.test.ts`, `apps/brain/test/stop-resume.test.ts`
+- **Files:** `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/server/bodies.ts`, `apps/brain/src/server/server.ts`, `apps/brain/test/stop.test.ts`, `apps/brain/test/stop-resume.test.ts`
 - **Test:**
   - stop with one action running and two waiting; stop racing a result; `user_stop` reaching all bodies
   - the next step of a stopped run is refused, even after the body has resumed; a new run works
@@ -385,9 +388,9 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Depends on:** 18
 
 ### 20. Brain startup
-- **Goal:** `startBrain()` connects the parts and exposes only start run, end run, request, stop, subscribe and close. There is no way to send a raw `act`.
+- **Goal:** `startBrain()` connects the parts and exposes only start run, end run, request, stop, subscribe and close. There is no way to send a raw `act`. While any dispatcher log entry is waiting, call `flush()` every 100 ms.
 - **Files:** `apps/brain/src/brain.ts`, `apps/brain/src/main.ts`, `apps/brain/test/brain.test.ts`
-- **Test:** starts on a free port with a temporary `DATA_DIR`; takes the lock before anything else; closes cleanly with no open handles.
+- **Test:** starts on a free port with a temporary `DATA_DIR`; takes the lock before anything else; closes cleanly with no open handles. A saved outcome is published without waiting for the next request.
 - **Depends on:** 19
 
 ### 21. Sim executor machine
