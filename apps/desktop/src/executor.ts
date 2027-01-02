@@ -121,14 +121,16 @@ function titleOk(name: string, title: string, allowStar: boolean): boolean {
   return title === plain || (allowStar && title === `*${plain}`);
 }
 
+function folderPrefix(folder: string): string {
+  const trimmed = folder.replace(/[\\/]+$/, '').replace(/\//g, '\\');
+  return `${trimmed}\\`.toLowerCase();
+}
+
 function programInPackage(live: LiveFacts): boolean {
-  if (!live.program || !live.programPath || !live.packageFamily) return false;
-  const folder = live.programPath.toLowerCase();
-  return (
-    live.program === 'Notepad.exe' &&
-    folder.includes(live.packageFamily.toLowerCase()) &&
-    folder.endsWith('notepad.exe')
-  );
+  if (!live.program || !live.programPath || !live.installLocation) return false;
+  if (live.program !== 'Notepad.exe') return false;
+  const programPath = live.programPath.replace(/\//g, '\\').toLowerCase();
+  return programPath.startsWith(folderPrefix(live.installLocation)) && programPath.endsWith('\\notepad.exe');
 }
 
 function sameFacts(approved: Record<string, unknown>, live: LiveFacts, keys: string[]): boolean {
@@ -155,19 +157,24 @@ function presentApp(app: AppFacts): Record<string, string> {
   return out;
 }
 
+function graphemesOf(text: string): string[] {
+  return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((part) => part.segment);
+}
+
 export function noteGroups(text: string): string[] {
   const groups: string[] = [];
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? '';
     const suffix = index < lines.length - 1 ? '\n' : '';
-    if (line.length <= TYPE_GROUP_SIZE) {
+    const parts = graphemesOf(line);
+    if (parts.length <= TYPE_GROUP_SIZE) {
       if (line !== '' || suffix !== '') groups.push(`${line}${suffix}`);
       continue;
     }
-    for (let at = 0; at < line.length; at += TYPE_GROUP_SIZE) {
-      const chunk = line.slice(at, at + TYPE_GROUP_SIZE);
-      const last = at + TYPE_GROUP_SIZE >= line.length;
+    for (let at = 0; at < parts.length; at += TYPE_GROUP_SIZE) {
+      const chunk = parts.slice(at, at + TYPE_GROUP_SIZE).join('');
+      const last = at + TYPE_GROUP_SIZE >= parts.length;
       groups.push(`${chunk}${last ? suffix : ''}`);
     }
   }
@@ -277,6 +284,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
     if (!current) return;
     work = null;
     if (detail !== undefined) details.set(current.actionId, detail);
+    if (!ok || current.capability === 'desktop.check_note') endDriver();
     send({
       type: 'workEnded',
       actionId: current.actionId,
@@ -428,8 +436,11 @@ export function createExecutor(options: ExecutorOptions): Executor {
     },
     stop() {
       if (closed) return;
+      const idle =
+        work === null && runningActionId(snapshot) === null && queuedActionIds(snapshot).length === 0;
       halt('stopped');
       send({ type: 'stop' });
+      if (idle) halted = false;
     },
     disconnect() {
       if (closed) return;
@@ -463,6 +474,9 @@ export function createExecutor(options: ExecutorOptions): Executor {
     const noteDir = options.noteDir;
     if (!noteDir) return { ok: false, code: 'error', detail: 'NOTE_DIR is missing.' };
     if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+    if (input.capability === 'desktop.create_note' || input.capability === 'desktop.open_note') {
+      if (driver) endDriver();
+    }
 
     if (input.capability === 'desktop.create_note') {
       let file: string;
@@ -557,9 +571,10 @@ export function createExecutor(options: ExecutorOptions): Executor {
     if (!sameFacts(args, live, needed) || !programInPackage(live)) {
       return { ok: false, code: 'error', detail: 'window_changed' };
     }
-    const allowStar = input.capability !== 'desktop.check_note';
-    if (!live.windowTitle || !titleOk(name, live.windowTitle, allowStar)) {
-      return { ok: false, code: 'error', detail: 'window_changed' };
+    if (input.capability !== 'desktop.check_note') {
+      if (!live.windowTitle || !titleOk(name, live.windowTitle, true)) {
+        return { ok: false, code: 'error', detail: 'window_changed' };
+      }
     }
 
     if (input.capability === 'desktop.type_note') {
@@ -598,13 +613,17 @@ export function createExecutor(options: ExecutorOptions): Executor {
       let current = live;
       for (;;) {
         if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+        if (!sameFacts(args, current, needed) || !programInPackage(current)) {
+          return { ok: false, code: 'error', detail: 'window_changed' };
+        }
         let fileText = '';
         try {
           fileText = readFileSync(notePath(noteDir, name), 'utf8');
         } catch {
           fileText = '';
         }
-        if (fileText === expected && current.text === expected) return { ok: true, detail: 'yes' };
+        const titleReady = Boolean(current.windowTitle && titleOk(name, current.windowTitle, false));
+        if (titleReady && fileText === expected && current.text === expected) return { ok: true, detail: 'yes' };
         if (Date.now() >= deadline) return { ok: true, detail: 'no' };
         await new Promise((resolve) => setTimeout(resolve, 50));
         const again = await readLive();

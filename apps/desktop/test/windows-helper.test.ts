@@ -36,6 +36,24 @@ describe.skipIf(!windows)('windows helper', () => {
     expect(live?.program.toLowerCase()).toMatch(/node/);
   });
 
+  it('matches a Notepad title exactly, so a.txt never matches banana.txt', async () => {
+    const helper = getWindowsHelper();
+    helpers.push(helper);
+    await helper.start();
+    await expect(helper.ask('titleMatch', { title: 'banana.txt - Notepad', name: 'a.txt' })).resolves.toMatchObject({
+      ok: true,
+      match: false,
+    });
+    await expect(helper.ask('titleMatch', { title: 'a.txt - Notepad', name: 'a.txt' })).resolves.toMatchObject({
+      ok: true,
+      match: true,
+    });
+    await expect(helper.ask('titleMatch', { title: '*a.txt - Notepad', name: 'a.txt' })).resolves.toMatchObject({
+      ok: true,
+      match: true,
+    });
+  });
+
   it('looks up the installed Notepad without inventing values', async () => {
     const helper = getWindowsHelper();
     helpers.push(helper);

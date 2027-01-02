@@ -42,10 +42,10 @@ function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-function record(piece, tool) {
+function record(piece, tool, extra = {}) {
   const file = logFile();
   if (!file || piece === '') return;
-  appendFileSync(file, `${JSON.stringify({ at: Date.now(), piece, tool })}\n`);
+  appendFileSync(file, `${JSON.stringify({ at: Date.now(), piece, tool, ...extra })}\n`);
 }
 
 function textOfSteps(args) {
@@ -60,16 +60,16 @@ function textOfSteps(args) {
   return pieces;
 }
 
-async function typePieces(pieces, tool) {
+async function typePieces(pieces, tool, extra = {}) {
   for (const piece of pieces) {
     if (piece.startsWith('key:')) {
-      record(piece, tool);
+      record(piece, tool, extra);
       continue;
     }
     const size = chunkSize();
     for (let index = 0; index < piece.length; index += size) {
       const chunk = piece.slice(index, index + size);
-      record(chunk, tool);
+      record(chunk, tool, extra);
       if (chunkMs() > 0) await sleep(chunkMs());
     }
   }
@@ -97,9 +97,13 @@ async function handleCall(id, params) {
   if (name === 'type_text' && typeof args.text === 'string') {
     await typePieces([args.text], name);
   } else if (name === 'run_steps') {
-    await typePieces(textOfSteps(args), name);
+    const fallback = args.foreground_fallback === true;
+    if (fallback) {
+      record('foreground', name, { foreground_fallback: true });
+    }
+    await typePieces(textOfSteps(args), name, { foreground_fallback: fallback });
   } else if (name === 'press_key' && typeof args.key === 'string') {
-    record(`key:${args.key}`, name);
+    record(`key:${args.key}`, name, { foreground_fallback: args.foreground_fallback === true });
   }
   if (current === 'isError') {
     await answer(id, {

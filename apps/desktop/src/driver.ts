@@ -1,6 +1,6 @@
 // Cua Driver adapter. This is the only desktop file that starts the real driver.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AllowedWindow, Driver } from './fake-driver.ts';
@@ -97,6 +97,7 @@ class CuaDriver implements Driver {
   private startedAt: number | undefined;
   private programName = '';
   private window: AllowedWindow | undefined;
+  private manifestFolder: string | undefined;
   private nextId = 1;
   private buffer = '';
   private dead: string | undefined;
@@ -115,6 +116,7 @@ class CuaDriver implements Driver {
       throw new Error(`The Cua Driver executable is missing: ${this.executable}`);
     }
     const manifest = writeManifest(window);
+    this.manifestFolder = path.dirname(manifest);
     const child = spawnDriver(this.executable, manifest);
     this.child = child;
     this.window = window;
@@ -127,15 +129,20 @@ class CuaDriver implements Driver {
     };
     child.once('error', (error) => fail(error.message));
     child.once('exit', (code) => fail(`The driver process ended (${code})`));
-    await this.rpc('initialize', {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
-      clientInfo: { name: 'socket-desktop', version: DRIVER_VERSION },
-    });
-    this.notify('notifications/initialized', {});
-    const live = child.pid !== undefined ? await readProcess(child.pid) : undefined;
-    this.startedAt = live?.startTime;
-    this.programName = live?.program ?? path.basename(this.executable);
+    try {
+      await this.rpc('initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'socket-desktop', version: DRIVER_VERSION },
+      });
+      this.notify('notifications/initialized', {});
+      const live = child.pid !== undefined ? await readProcess(child.pid) : undefined;
+      this.startedAt = live?.startTime;
+      this.programName = live?.program ?? path.basename(this.executable);
+    } catch (error) {
+      this.stop();
+      throw error instanceof Error ? error : new Error(String(error));
+    }
   }
 
   stop(): void {
@@ -143,8 +150,20 @@ class CuaDriver implements Driver {
     this.failAll('The driver process ended');
     this.child = undefined;
     this.window = undefined;
+    this.deleteManifest();
     if (!child) return;
     child.kill();
+  }
+
+  private deleteManifest(): void {
+    const folder = this.manifestFolder;
+    this.manifestFolder = undefined;
+    if (!folder) return;
+    try {
+      rmSync(folder, { recursive: true, force: true });
+    } catch {
+      // A leftover temp folder must not block stop.
+    }
   }
 
   gone(): boolean {
@@ -157,12 +176,22 @@ class CuaDriver implements Driver {
 
   async typeText(text: string): Promise<void> {
     if (!this.window) throw new Error('The driver is not running.');
-    await this.call('type_text', { pid: this.window.pid, window_id: this.window.windowId, text });
+    await this.call('type_text', {
+      pid: this.window.pid,
+      window_id: this.window.windowId,
+      text,
+      foreground_fallback: false,
+    });
   }
 
   async pressKey(key: string): Promise<void> {
     if (!this.window) throw new Error('The driver is not running.');
-    await this.call('press_key', { pid: this.window.pid, window_id: this.window.windowId, key });
+    await this.call('press_key', {
+      pid: this.window.pid,
+      window_id: this.window.windowId,
+      key,
+      foreground_fallback: false,
+    });
   }
 
   async runSteps(steps: DriverStep[]): Promise<void> {
@@ -171,7 +200,7 @@ class CuaDriver implements Driver {
       pid: this.window.pid,
       window_id: this.window.windowId,
       steps,
-      foreground_fallback: true,
+      foreground_fallback: false,
     });
   }
 

@@ -59,6 +59,31 @@ describe('note schema', () => {
     });
   });
 
+  it('drops punctuation at the end of a name and a final full stop or comma from the text', () => {
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'groceries', text: 'milk and eggs' },
+        'make a note called groceries: that says milk and eggs.',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'groceries',
+      text: 'milk and eggs',
+    });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'groceries', text: 'milk and eggs' },
+        'make a note called groceries, that says milk and eggs,',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'groceries',
+      text: 'milk and eggs',
+    });
+  });
+
   it('saves the exact typed words, keeping attached symbols', () => {
     expect(
       checkSkillReply(

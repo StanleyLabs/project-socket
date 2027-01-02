@@ -28,7 +28,9 @@ function Find-PackageForPath([string]$programPath) {
   if ($null -eq $pkg -or [string]::IsNullOrWhiteSpace($programPath) -or [string]::IsNullOrWhiteSpace($pkg.InstallLocation)) {
     return $null
   }
-  if ($programPath.StartsWith($pkg.InstallLocation, [StringComparison]::OrdinalIgnoreCase)) {
+  $root = ([string]$pkg.InstallLocation).TrimEnd('\')
+  $prefix = $root + '\'
+  if ($programPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
     return $pkg
   }
   return $null
@@ -97,6 +99,7 @@ function Read-Window([int64]$windowId) {
   }
   if ($program -ne '') { $out.program = $program }
   if ($programPath -ne '') { $out.programPath = $programPath }
+  if ($null -ne $pkg -and $pkg.InstallLocation) { $out.installLocation = [string]$pkg.InstallLocation }
   if ($null -ne $text) { $out.text = [string]$text }
   if ($null -ne $startTime) { $out.startTime = $startTime }
   return $out
@@ -109,6 +112,7 @@ function Lookup-Notepad {
   if ($pkg.PackageFamilyName) { $out.packageFamily = [string]$pkg.PackageFamilyName }
   if ($pkg.Publisher) { $out.publisher = [string]$pkg.Publisher }
   if ($pkg.InstallLocation) {
+    $out.installLocation = [string]$pkg.InstallLocation
     $exe = [string](Join-Path $pkg.InstallLocation 'Notepad\Notepad.exe')
     if (Test-Path $exe) {
       $out.path = $exe
@@ -116,6 +120,11 @@ function Lookup-Notepad {
     }
   }
   return $out
+}
+
+function Title-Matches([string]$title, [string]$fileName) {
+  if ([string]::IsNullOrWhiteSpace($title) -or [string]::IsNullOrWhiteSpace($fileName)) { return $false }
+  return $title -eq ($fileName + ' - Notepad') -or $title -eq ('*' + $fileName + ' - Notepad')
 }
 
 function Open-Note([string]$exe, [string]$file) {
@@ -132,13 +141,20 @@ function Open-Note([string]$exe, [string]$file) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ($sw.ElapsedMilliseconds -lt 15000) {
     $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    $fresh = $null
+    $old = $null
     foreach ($w in $wins) {
       if ($w.Current.ClassName -ne 'Notepad') { continue }
-      if ($w.Current.Name -notlike ('*' + $name + '*')) { continue }
-      $found = $w
-      break
+      if (-not (Title-Matches ([string]$w.Current.Name) $name)) { continue }
+      $hwnd = [string]$w.Current.NativeWindowHandle
+      if (-not $before.ContainsKey($hwnd)) {
+        $fresh = $w
+        break
+      }
+      if ($null -eq $old) { $old = $w }
     }
-    if ($null -ne $found) { break }
+    if ($null -ne $fresh) { $found = $fresh; break }
+    if ($null -ne $old) { $found = $old; break }
     Start-Sleep -Milliseconds 50
   }
   if ($null -eq $found) { throw 'window did not appear' }
@@ -175,6 +191,7 @@ while ($true) {
     $result = $null
     switch ($cmd) {
       'lookup' { $result = Lookup-Notepad }
+      'titleMatch' { $result = @{ ok = $true; match = [bool](Title-Matches ([string]$msg['title']) ([string]$msg['name'])) } }
       'open' { $result = Open-Note ([string]$msg['path']) ([string]$msg['file']) }
       'read' { $result = Read-Window ([int64]$msg['windowId']) }
       'process' { $result = Read-ProcessInfo ([int]$msg['pid']) }

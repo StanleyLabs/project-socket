@@ -1,5 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -43,12 +44,12 @@ function tempDir(): string {
   return dir;
 }
 
-function readLog(file: string): Array<{ at: number; piece: string; tool: string }> {
+function readLog(file: string): Array<{ at: number; piece: string; tool: string; foreground_fallback?: boolean }> {
   try {
     return readFileSync(file, 'utf8')
       .split('\n')
       .filter((line) => line !== '')
-      .map((line) => JSON.parse(line) as { at: number; piece: string; tool: string });
+      .map((line) => JSON.parse(line) as { at: number; piece: string; tool: string; foreground_fallback?: boolean });
   } catch {
     return [];
   }
@@ -105,6 +106,27 @@ describe('fake driver process', () => {
     expect(pieces[1]!.at).toBeGreaterThanOrEqual(pieces[0]!.at);
     driver.stop();
     expect(driver.gone()).toBe(true);
+  });
+
+  it('never asks the driver to type in the foreground', async () => {
+    const dir = tempDir();
+    const log = path.join(dir, 'typed.jsonl');
+    process.env['FAKE_DRIVER_LOG'] = log;
+    process.env['FAKE_DRIVER_DELAY_MS'] = '10';
+    process.env['FAKE_DRIVER_CHUNK_MS'] = '0';
+    const driver = await startCuaDriver({
+      window: { pid: 11, windowId: 22 },
+      executable: fakeDriver,
+    });
+    started.push(driver);
+    await driver.runSteps([{ tool: 'type_text', args: { text: 'milk' } }]);
+    await driver.pressKey('ctrl+s');
+    const pieces = readLog(log);
+    expect(pieces.some((item) => item.piece === 'foreground')).toBe(false);
+    expect(pieces.filter((item) => item.tool === 'run_steps').every((item) => item.foreground_fallback === false)).toBe(
+      true,
+    );
+    expect(pieces.find((item) => item.tool === 'press_key')?.foreground_fallback).toBe(false);
   });
 
   it('answers slowly', async () => {
@@ -164,6 +186,21 @@ describe('fake driver process', () => {
     });
     started.push(driver);
     await expect(driver.typeText('bad')).rejects.toThrow(/isError/i);
+  });
+
+  it('deletes the temporary manifest when the driver stops', async () => {
+    const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('cua-manifest-')));
+    const driver = await startCuaDriver({
+      window: { pid: 11, windowId: 22 },
+      executable: fakeDriver,
+    });
+    started.push(driver);
+    const created = readdirSync(tmpdir()).filter((name) => name.startsWith('cua-manifest-') && !before.has(name));
+    expect(created).toHaveLength(1);
+    const folder = path.join(tmpdir(), created[0]!);
+    expect(existsSync(folder)).toBe(true);
+    driver.stop();
+    expect(existsSync(folder)).toBe(false);
   });
 
   it('records a real process start time', async () => {

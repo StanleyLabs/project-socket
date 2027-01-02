@@ -95,17 +95,31 @@ function spansApart(
   return left.some((first) => right.some((second) => first.end <= second.start || second.end <= first.start));
 }
 
-function savedSpan(command: string, tokens: Token[], span: { start: number; end: number }): string {
-  const first = tokens[span.start];
-  const last = tokens[span.end - 1];
-  if (!first || !last) return '';
-  let text = command.slice(first.start, last.end).trim();
+function dropSavedEnds(value: string, kind: 'name' | 'text'): string {
+  let text = value;
   for (;;) {
     const quoted = stripQuotes(text).trim();
-    const next = quoted.endsWith('.') ? quoted.slice(0, -1).trim() : quoted;
+    const next =
+      kind === 'name'
+        ? quoted.replace(/[.:!?,:;]+$/g, '').trim()
+        : /[.,]$/.test(quoted)
+          ? quoted.slice(0, -1).trim()
+          : quoted;
     if (next === text) return text;
     text = next;
   }
+}
+
+function savedSpan(
+  command: string,
+  tokens: Token[],
+  span: { start: number; end: number },
+  kind: 'name' | 'text',
+): string {
+  const first = tokens[span.start];
+  const last = tokens[span.end - 1];
+  if (!first || !last) return '';
+  return dropSavedEnds(command.slice(first.start, last.end).trim(), kind);
 }
 
 function pickSpan(
@@ -138,8 +152,8 @@ export function checkSkillReply(reply: unknown, command: string): SkillCheck {
   const nameSpan = pickSpan(commandTokens, nameWords, textSpans);
   const textSpan = pickSpan(commandTokens, textWords, nameSpans);
   if (!nameSpan || !textSpan) return { ok: false, reason: 'not_sure' };
-  const savedName = savedSpan(command, commandTokens, nameSpan);
-  const savedText = savedSpan(command, commandTokens, textSpan);
+  const savedName = savedSpan(command, commandTokens, nameSpan, 'name');
+  const savedText = savedSpan(command, commandTokens, textSpan, 'text');
   if (savedName === '' || savedText === '') return { ok: false, reason: 'not_sure' };
   if (CONTROL.test(savedName) || CONTROL.test(savedText)) return { ok: false, reason: 'control' };
   if (savedText.length > NOTE_TEXT_LIMIT) return { ok: false, reason: 'too_long' };

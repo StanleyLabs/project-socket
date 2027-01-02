@@ -15,6 +15,7 @@ const FACT_KEYS = [
   'publisher',
   'program',
   'programPath',
+  'installLocation',
   'text',
 ] as const;
 

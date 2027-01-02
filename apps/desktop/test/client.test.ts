@@ -26,7 +26,9 @@ const LIVE: LiveFacts = {
   controlName: 'Text editor',
   controlClass: 'RichEditD2DPT',
   ...APP,
-  programPath: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  programPath:
+    'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  installLocation: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe',
   text: '',
 };
 

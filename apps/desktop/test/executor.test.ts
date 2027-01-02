@@ -6,6 +6,8 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createCuaDriver } from '../src/driver.ts';
 import {
   createExecutor,
+  noteGroups,
+  TYPE_GROUP_SIZE,
   type Executor,
   type ExecutorResult,
   type ExecutorTimers,
@@ -126,7 +128,29 @@ function harness(runWork?: (input: { actionId: string; capability: string; args:
   return { executor, clock, timers, results };
 }
 
+function unpairedSurrogate(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 describe('desktop executor', () => {
+  it('never splits an emoji between typing groups', () => {
+    const text = `${'a'.repeat(TYPE_GROUP_SIZE - 1)}😀${'b'.repeat(8)}`;
+    const groups = noteGroups(text);
+    expect(groups.join('')).toBe(text);
+    expect(groups.some((group) => unpairedSurrogate(group))).toBe(false);
+    expect(groups.every((group) => [...group].length <= TYPE_GROUP_SIZE)).toBe(true);
+  });
+
   it('uses the shared body-kit executor machine', () => {
     const source = readFileSync(executorSrc, 'utf8');
     expect(source).toMatch(/from 'body-kit'/);
@@ -199,6 +223,10 @@ describe('desktop executor', () => {
   });
 });
 
+const NOTEPAD_INSTALL =
+  'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe';
+const NOTEPAD_EXE = `${NOTEPAD_INSTALL}\\Notepad\\Notepad.exe`;
+
 const APP = {
   program: 'Notepad.exe',
   packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
@@ -214,7 +242,8 @@ const LIVE: LiveFacts = {
   controlName: 'Text editor',
   controlClass: 'RichEditD2DPT',
   ...APP,
-  programPath: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  programPath: NOTEPAD_EXE,
+  installLocation: NOTEPAD_INSTALL,
   text: '',
 };
 
@@ -295,6 +324,58 @@ function noteHarness(options?: {
 }
 
 describe('desktop recheck', () => {
+  it('types into a matching editor in the real versioned Notepad folder', async () => {
+    expect(LIVE.programPath).toBe(
+      'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+    );
+    expect(LIVE.programPath?.toLowerCase().includes('microsoft.windowsnotepad_8wekyb3d8bbwe')).toBe(false);
+    const h = noteHarness();
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok), { timeout: 5_000 }).toBe(true);
+    h.executor.handleAct({
+      actionId: 'type-1',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok), { timeout: 5_000 }).toBe(true);
+    expect(h.typed()).toContain('milk and eggs');
+    expect(readCrashRecord(h.noteDir)?.actionIds).toEqual(['open-1']);
+  });
+
+  it('refuses a program path that only shares the install folder prefix', async () => {
+    const h = noteHarness({
+      facts: {
+        ...LIVE,
+        programPath: `${NOTEPAD_INSTALL}evil\\Notepad\\Notepad.exe`,
+      },
+    });
+    h.executor.handleAct({
+      actionId: 'type-prefix',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({
+      actionId: 'type-prefix',
+      ok: false,
+      detail: 'window_changed',
+    });
+    expect(h.typed()).toBe('');
+  });
+
   it('types into a matching editor', async () => {
     const h = noteHarness();
     h.executor.handleAct({
@@ -320,6 +401,37 @@ describe('desktop recheck', () => {
     await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok), { timeout: 5_000 }).toBe(true);
     expect(h.typed()).toContain('milk and eggs');
     expect(readCrashRecord(h.noteDir)?.actionIds).toEqual(['open-1']);
+  });
+
+  it('types in the background and stops if that typing fails', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.executor.handleAct({
+      actionId: 'type-bg',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-bg' && item.ok), { timeout: 5_000 }).toBe(true);
+    const log = readFileSync(h.log, 'utf8');
+    expect(log).not.toContain('"foreground"');
+    expect(log).toContain('"foreground_fallback":false');
+    expect(log).not.toContain('"foreground_fallback":true');
+
+    const failed = noteHarness();
+    await openNote(failed);
+    writeFileSync(path.join(failed.noteDir, 'mode.txt'), 'refuse\n');
+    failed.executor.handleAct({
+      actionId: 'type-fail-bg',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: failed.clock.now() + 10_000,
+    });
+    await expect.poll(() => failed.results.find((item) => item.actionId === 'type-fail-bg')).toMatchObject({
+      ok: false,
+    });
+    expect(failed.typed()).toBe('');
+    expect(failed.gone()).toBe(true);
   });
 
   it('refuses type_note when a live fact is missing', async () => {
@@ -456,6 +568,29 @@ describe('desktop recheck', () => {
     expect(h.typed()).toBe('');
   });
 
+  it('waits up to 2 seconds for the title star to go and the text to match', async () => {
+    const h = noteHarness({ facts: { ...LIVE, windowTitle: '*groceries.txt - Notepad', text: '' } });
+    writeFileSync(path.join(h.noteDir, 'groceries.txt'), '');
+    setTimeout(() => {
+      writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
+      h.reader.setFacts({ ...LIVE, windowTitle: 'groceries.txt - Notepad', text: 'milk and eggs' });
+    }, 200);
+    const started = Date.now();
+    h.executor.handleAct({
+      actionId: 'check-wait',
+      capability: 'desktop.check_note',
+      args: approved({ effect: 'check', windowTitle: '*groceries.txt - Notepad' }),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0], { timeout: 3_000 }).toMatchObject({
+      actionId: 'check-wait',
+      ok: true,
+      detail: 'yes',
+    });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('returns only yes or no from check_note', async () => {
     const h = noteHarness({ facts: { ...LIVE, text: 'milk and eggs' } });
     writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
@@ -552,6 +687,20 @@ async function openNote(h: ReturnType<typeof noteHarness>) {
 }
 
 describe('desktop stop paths', () => {
+  it('accepts the next action after a stop while idle', async () => {
+    const h = noteHarness();
+    h.executor.stop();
+    h.executor.handleAct({
+      actionId: 'create-after-idle-stop',
+      capability: 'desktop.create_note',
+      args: { name: 'later', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.find((item) => item.actionId === 'create-after-idle-stop')).toMatchObject({
+      ok: true,
+    });
+  });
+
   it('ends the driver on stop during typing and accepts later work', async () => {
     const h = noteHarness();
     await openNote(h);
@@ -732,6 +881,104 @@ describe('desktop stop paths', () => {
       ok: false,
       code: 'stopped',
     });
+  });
+
+  it('ends the driver and clears the crash record after a finished note', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    expect(h.gone()).toBe(false);
+    h.reader.setFacts({ ...LIVE, text: 'milk and eggs' });
+    writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
+    h.executor.handleAct({
+      actionId: 'check-done',
+      capability: 'desktop.check_note',
+      args: approved({ effect: 'check' }),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.find((item) => item.actionId === 'check-done')).toMatchObject({
+      ok: true,
+      detail: 'yes',
+    });
+    expect(h.gone()).toBe(true);
+    expect(readCrashRecord(h.noteDir)).toBeUndefined();
+  });
+
+  it('ends the driver when a step fails', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.reader.setFacts({ ...LIVE, window: '99' });
+    h.executor.handleAct({
+      actionId: 'type-fail',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.find((item) => item.actionId === 'type-fail')).toMatchObject({
+      ok: false,
+      detail: 'window_changed',
+    });
+    expect(h.gone()).toBe(true);
+    expect(readCrashRecord(h.noteDir)).toBeUndefined();
+  });
+
+  it('ends the previous driver when a new note replaces the run', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    const first = h.drivers[0];
+    expect(first?.gone()).toBe(false);
+    h.reader.setFacts({ ...LIVE, windowTitle: 'later.txt - Notepad', text: '' });
+    h.executor.handleAct({
+      actionId: 'create-2',
+      capability: 'desktop.create_note',
+      args: { name: 'later', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-2' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-2',
+      capability: 'desktop.open_note',
+      args: { name: 'later', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-2' && item.ok), { timeout: 5_000 }).toBe(true);
+    expect(first?.gone()).toBe(true);
+  });
+
+  it('leaves no driver after three notes in a row', async () => {
+    const h = noteHarness();
+    for (const name of ['one', 'two', 'three']) {
+      h.reader.setFacts({ ...LIVE, windowTitle: `${name}.txt - Notepad`, text: '' });
+      h.executor.handleAct({
+        actionId: `create-${name}`,
+        capability: 'desktop.create_note',
+        args: { name, effect: 'create' },
+        expiresAt: h.clock.now() + 10_000,
+      });
+      await expect.poll(() => h.results.some((item) => item.actionId === `create-${name}` && item.ok)).toBe(true);
+      h.executor.handleAct({
+        actionId: `open-${name}`,
+        capability: 'desktop.open_note',
+        args: { name, effect: 'open', ...APP },
+        expiresAt: h.clock.now() + 10_000,
+      });
+      await expect.poll(() => h.results.some((item) => item.actionId === `open-${name}` && item.ok), { timeout: 5_000 }).toBe(
+        true,
+      );
+      h.reader.setFacts({ ...LIVE, windowTitle: `${name}.txt - Notepad`, text: 'milk and eggs' });
+      writeFileSync(path.join(h.noteDir, `${name}.txt`), 'milk and eggs');
+      h.executor.handleAct({
+        actionId: `check-${name}`,
+        capability: 'desktop.check_note',
+        args: approved({ name, effect: 'check', windowTitle: `${name}.txt - Notepad` }),
+        expiresAt: h.clock.now() + 10_000,
+      });
+      await expect.poll(() => h.results.find((item) => item.actionId === `check-${name}`)).toMatchObject({
+        ok: true,
+        detail: 'yes',
+      });
+      expect(h.gone()).toBe(true);
+      expect(readCrashRecord(h.noteDir)).toBeUndefined();
+    }
   });
 
   it('stops during check', async () => {

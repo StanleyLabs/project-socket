@@ -18,7 +18,9 @@ const FACTS = {
   packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
   publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
   program: 'Notepad.exe',
-  programPath: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  programPath:
+    'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  installLocation: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe',
   text: 'milk and eggs',
 };
 

@@ -11,6 +11,7 @@ export type LiveFacts = {
   publisher?: string;
   program?: string;
   programPath?: string;
+  installLocation?: string;
   text?: string;
   tab?: boolean;
 };
