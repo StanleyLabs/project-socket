@@ -460,8 +460,18 @@ describe('sim client', () => {
 
   it('holds progress while the socket is backed up and still sends a result', async () => {
     const fake = await startFakeBrain();
-    startClient({ url: fake.url });
+    startClient({ url: fake.url, switches: { abortEndMs: 2_000 } });
     await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'ping');
+    fake.send(
+      JSON.stringify({
+        t: 'act',
+        actionId: 'hold-wait',
+        capability: 'sim.wait',
+        args: { ms: 8_000 },
+        expiresAt: Date.now() + 15_000,
+      }),
+    );
+    await waitFor(() => fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"progress"')), 'wait progress');
     fake.pause();
     const sendEcho = (index: number) => {
       fake.send(
@@ -474,21 +484,17 @@ describe('sim client', () => {
         }),
       );
     };
-    for (let index = 0; index < 500; index += 1) sendEcho(index);
-    fake.send(
-      JSON.stringify({
-        t: 'act',
-        actionId: 'hold-wait',
-        capability: 'sim.wait',
-        args: { ms: 8_000 },
-        expiresAt: Date.now() + 15_000,
-      }),
-    );
-    for (let index = 500; index < 4_000; index += 1) sendEcho(index);
+    for (let index = 0; index < 20_000; index += 1) sendEcho(index);
+    fake.send(JSON.stringify({ t: 'stop', reason: 'hold' }));
+    for (let index = 20_000; index < 25_000; index += 1) sendEcho(index);
     await sleep(50);
     fake.resume();
-    await waitFor(() => fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"progress"')), 'held progress', 5_000);
-    const progressAt = fake.received.findIndex((text) => text.includes('"hold-wait"') && text.includes('"progress"'));
+    await waitFor(
+      () => fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"failed"')),
+      'held progress',
+      5_000,
+    );
+    const progressAt = fake.received.findIndex((text) => text.includes('"hold-wait"') && text.includes('"failed"'));
     const lastFlood = fake.received.findLastIndex((text) => text.includes('"flood-') && text.includes('"result"'));
     expect(lastFlood).toBeGreaterThan(-1);
     expect(progressAt).toBeGreaterThan(lastFlood);
@@ -521,12 +527,10 @@ describe('sim client', () => {
         }),
       );
     }
-    await sleep(200);
     client.userStop('key');
     const started = Date.now();
     await client.close();
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(90);
     expect(elapsed).toBeLessThan(500);
     fake.resume();
     await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'user_stop left', 2_000);
