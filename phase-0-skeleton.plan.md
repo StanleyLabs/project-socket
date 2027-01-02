@@ -73,7 +73,7 @@ todos:
     status: completed
   - id: t24-sim-outbox
     content: "Task 24: Sim outbox - progress never delays a result"
-    status: pending
+    status: completed
   - id: t25-sim-client
     content: "Task 25: Sim client"
     status: pending
