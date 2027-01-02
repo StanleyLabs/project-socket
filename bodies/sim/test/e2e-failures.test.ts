@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  HOUR_MS,
+  brainClockOffset,
   closeHarness,
   failingLog,
   killChild,
@@ -114,28 +116,33 @@ describe('phase 0 failure handling', () => {
   });
 
   it("Body's clock is wrong.", async () => {
-    const log = recordingLog();
-    const brain = await startTestBrain({ wrapLog: log.wrapLog.bind(log) });
-    const watch = watchBrain(brain);
-    const sim = startTestSim({
-      url: `ws://127.0.0.1:${brain.port}`,
-      bodyId: BODY,
-      monoMs: () => performance.now() + 3_600_000,
-    });
-    await watch.wait(() => watch.connected(BODY), 'connect');
-    const live = brain.request(brain.startRun(), BODY, 'sim.echo', { text: 'ok' }, Date.now() + 10_000);
-    await watch.wait(() => watch.finished(live.actionId) !== undefined, 'live echo');
-    await expect(live.outcome).resolves.toMatchObject({ outcome: 'succeeded' });
-    const runId = brain.startRun();
-    const running = brain.request(runId, BODY, 'sim.wait', { ms: 8_000 }, Date.now() + 15_000);
-    await sim.wait(() => ranAction(sim, running.actionId), 'wait running');
-    const queued = brain.request(runId, BODY, 'sim.echo', { text: 'expire' }, Date.now() + 250);
-    await watch.wait(() => watch.finished(queued.actionId) !== undefined, 'queued expiry');
-    await expect(queued.outcome).resolves.toMatchObject({ outcome: 'expired' });
-    expect(sim.printed.includes(`action ${queued.actionId} ok`)).toBe(false);
-    expect(logHas(log.entries, 'expired', queued.actionId)).toBe(true);
-    brain.stop();
-    await watch.wait(() => watch.finished(running.actionId) !== undefined, 'stop wait');
+    for (const offsetMs of [HOUR_MS, -HOUR_MS]) {
+      const clock = brainClockOffset(offsetMs);
+      const log = recordingLog();
+      const brain = await startTestBrain({ clock, wrapLog: log.wrapLog.bind(log) });
+      const watch = watchBrain(brain);
+      const sim = startTestSim({
+        url: `ws://127.0.0.1:${brain.port}`,
+        bodyId: BODY,
+      });
+      await watch.wait(() => watch.connected(BODY), `connect ${offsetMs}`);
+      const live = brain.request(brain.startRun(), BODY, 'sim.echo', { text: 'ok' }, clock.now() + 10_000);
+      await watch.wait(() => watch.finished(live.actionId) !== undefined, `live echo ${offsetMs}`);
+      await expect(live.outcome).resolves.toMatchObject({ outcome: 'succeeded' });
+      expect(ranAction(sim, live.actionId)).toBe(true);
+      const runId = brain.startRun();
+      const running = brain.request(runId, BODY, 'sim.wait', { ms: 8_000 }, clock.now() + 15_000);
+      await sim.wait(() => ranAction(sim, running.actionId), `wait running ${offsetMs}`);
+      const queued = brain.request(runId, BODY, 'sim.echo', { text: 'expire' }, clock.now() + 250);
+      await watch.wait(() => watch.finished(queued.actionId) !== undefined, `queued expiry ${offsetMs}`);
+      await expect(queued.outcome).resolves.toMatchObject({ outcome: 'expired' });
+      expect(sim.printed.includes(`action ${queued.actionId} ok`)).toBe(false);
+      expect(logHas(log.entries, 'expired', queued.actionId)).toBe(true);
+      brain.stop();
+      await watch.wait(() => watch.finished(running.actionId) !== undefined, `stop wait ${offsetMs}`);
+      await brain.close();
+      await sim.client.close();
+    }
   });
 
   it('An old brain appears.', async () => {
@@ -213,10 +220,20 @@ describe('phase 0 failure handling', () => {
     });
     const healthy = startTestSim({ url: `ws://127.0.0.1:${brain.port}`, bodyId: BODY_B });
     await watch.wait(() => watch.connected(BODY) && watch.connected(BODY_B), 'both');
+    const healthyWait = brain.request(brain.startRun(), BODY_B, 'sim.wait', { ms: 3_000 }, Date.now() + 10_000);
+    await healthy.wait(() => ranAction(healthy, healthyWait.actionId), 'healthy wait running');
+    expect(readRecord(healthy.stateDir)?.actionId).toBe(healthyWait.actionId);
     const stuck = brain.request(brain.startRun(), BODY, 'sim.echo', { text: 'hold' }, Date.now() + 150);
     await overdue.wait(() => ranAction(overdue, stuck.actionId), 'overdue ran');
+    expect(readRecord(healthy.stateDir)?.actionId).toBe(healthyWait.actionId);
+    expect(watch.finished(healthyWait.actionId)).toBeUndefined();
     await watch.wait(() => watch.finished(stuck.actionId) !== undefined, 'overdue finished', 5_000);
     await expect(stuck.outcome).resolves.toMatchObject({ outcome: 'unknown' });
+    expect(readRecord(healthy.stateDir)?.actionId).toBe(healthyWait.actionId);
+    expect(watch.finished(healthyWait.actionId)).toBeUndefined();
+    await watch.wait(() => watch.finished(healthyWait.actionId) !== undefined, 'healthy wait finished');
+    await expect(healthyWait.outcome).resolves.toMatchObject({ outcome: 'succeeded' });
+    expect(logHas(log.entries, 'succeeded', healthyWait.actionId)).toBe(true);
     const next = brain.request(brain.startRun(), BODY_B, 'sim.echo', { text: 'still-ok' }, Date.now() + 10_000);
     await watch.wait(() => watch.finished(next.actionId) !== undefined, 'healthy echo');
     await expect(next.outcome).resolves.toMatchObject({ outcome: 'succeeded' });

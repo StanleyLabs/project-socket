@@ -1,11 +1,14 @@
 // Shared end-to-end harness: real brain, real sim, real sockets.
+import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PROTOCOL_VERSION, type BrainToBody } from 'protocol';
 import { startBrain, type Brain } from '../../../apps/brain/src/brain.ts';
+import { createBrainClock, type BrainClock } from '../../../apps/brain/src/clock.ts';
 import { ActionLogError, type ActionLog, type NewLogEntry } from '../../../apps/brain/src/log/action-log.ts';
 import type { BrainEventMap, BrainEventName } from '../../../apps/brain/src/events/events.ts';
 import { BRAIN_NUMBER_FILE } from '../src/brain-number.ts';
@@ -19,6 +22,7 @@ const brainSrc = pathToFileURL(fileURLToPath(new URL('../../../apps/brain/src/br
 const simMain = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 
 export const STOP_LIMIT_MS = 500;
+export const HOUR_MS = 3_600_000;
 
 export type LogRow = NewLogEntry & { seq: number };
 
@@ -49,6 +53,7 @@ const brains: Brain[] = [];
 const clients: SimClient[] = [];
 const children: TrackedChild[] = [];
 const sockets: WebSocket[] = [];
+const fakeBrains: Array<{ close: () => Promise<void> }> = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
 export function tempDir(prefix = 'e2e-'): string {
@@ -201,14 +206,20 @@ export function failingLog() {
   };
 }
 
+export function brainClockOffset(offsetMs: number): BrainClock {
+  return createBrainClock({ wallMs: () => Date.now() + offsetMs });
+}
+
 export async function startTestBrain(options?: {
   dir?: string;
   port?: number;
+  clock?: BrainClock;
   wrapLog?: (log: ActionLog) => { append(entry: NewLogEntry): { seq: number }; appendMany(entries: NewLogEntry[]): { seq: number }[] };
 }): Promise<Brain> {
   const brain = await startBrain({
     dataDir: options?.dir ?? tempDir('brain-'),
     port: options?.port ?? 0,
+    ...(options?.clock !== undefined ? { clock: options.clock } : {}),
     ...(options?.wrapLog !== undefined ? { wrapLog: options.wrapLog } : {}),
   });
   brains.push(brain);
@@ -369,6 +380,14 @@ export async function closeHarness(): Promise<void> {
     }
   }
   sockets.length = 0;
+  for (const fake of fakeBrains) {
+    try {
+      await fake.close();
+    } catch {
+      // Already closed.
+    }
+  }
+  fakeBrains.length = 0;
   for (const tracked of children) {
     try {
       killChild(tracked.child);
@@ -422,6 +441,150 @@ export function spawnBrainDriver(dir: string, port: number) {
      });
      setInterval(() => {}, 1000);`,
   ]);
+}
+
+function acceptKey(key: string): string {
+  return createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+}
+
+function encodeFrame(payload: Buffer, opcode: number): Buffer {
+  const length = payload.length;
+  if (length < 126) {
+    return Buffer.concat([Buffer.from([0x80 | opcode, length]), payload]);
+  }
+  if (length < 65536) {
+    const header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(length, 2);
+    return Buffer.concat([header, payload]);
+  }
+  const header = Buffer.alloc(10);
+  header[0] = 0x80 | opcode;
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(length), 2);
+  return Buffer.concat([header, payload]);
+}
+
+function decodeFrames(buffer: Buffer): { frames: Array<{ opcode: number; payload: Buffer }>; rest: Buffer } {
+  const frames: Array<{ opcode: number; payload: Buffer }> = [];
+  let offset = 0;
+  while (offset + 2 <= buffer.length) {
+    const first = buffer[offset]!;
+    const second = buffer[offset + 1]!;
+    const opcode = first & 0x0f;
+    const masked = (second & 0x80) !== 0;
+    let length = second & 0x7f;
+    let header = 2;
+    if (length === 126) {
+      if (offset + 4 > buffer.length) break;
+      length = buffer.readUInt16BE(offset + 2);
+      header = 4;
+    } else if (length === 127) {
+      if (offset + 10 > buffer.length) break;
+      length = Number(buffer.readBigUInt64BE(offset + 2));
+      header = 10;
+    }
+    const maskLen = masked ? 4 : 0;
+    if (offset + header + maskLen + length > buffer.length) break;
+    let payload = buffer.subarray(offset + header + maskLen, offset + header + maskLen + length);
+    if (masked) {
+      const mask = buffer.subarray(offset + header, offset + header + 4);
+      payload = Buffer.from(payload.map((byte, index) => byte ^ mask[index % 4]!));
+    }
+    frames.push({ opcode, payload });
+    offset += header + maskLen + length;
+  }
+  return { frames, rest: buffer.subarray(offset) };
+}
+
+/** A brain that welcomes the sim and never answers ping, so no clock is measured. */
+export async function startFakeBrainWithoutClock(): Promise<{
+  url: string;
+  received: string[];
+  send: (message: unknown) => void;
+  wait: (check: () => boolean, label: string, ms?: number) => Promise<void>;
+  close: () => Promise<void>;
+}> {
+  const sockets = new Set<Socket>();
+  let live: Socket | undefined;
+  let pending = Buffer.alloc(0);
+  const received: string[] = [];
+  const waiter = createWaiter();
+  const fake = {
+    url: '',
+    received,
+    send(message: unknown) {
+      const text = typeof message === 'string' ? message : JSON.stringify(message);
+      live?.write(encodeFrame(Buffer.from(text, 'utf8'), 1));
+    },
+    close: async () => {},
+  };
+
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    let upgraded = false;
+    let http = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      if (!upgraded) {
+        http = Buffer.concat([http, chunk]);
+        const text = http.toString('utf8');
+        const end = text.indexOf('\r\n\r\n');
+        if (end === -1) return;
+        const key = /Sec-WebSocket-Key: (.+)\r\n/i.exec(text)?.[1]?.trim();
+        if (!key) {
+          socket.end();
+          return;
+        }
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+            `Sec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`,
+        );
+        upgraded = true;
+        live = socket;
+        const leftover = http.subarray(end + 4);
+        if (leftover.length > 0) socket.emit('data', leftover);
+        return;
+      }
+      pending = Buffer.concat([pending, chunk]);
+      const decoded = decodeFrames(pending);
+      pending = Buffer.from(decoded.rest);
+      for (const frame of decoded.frames) {
+        if (frame.opcode === 8) {
+          socket.end();
+          continue;
+        }
+        if (frame.opcode === 9) {
+          socket.write(encodeFrame(frame.payload, 10));
+          continue;
+        }
+        if (frame.opcode !== 1) continue;
+        const text = frame.payload.toString('utf8');
+        received.push(text);
+        waiter.ping();
+        try {
+          const message = JSON.parse(text) as { t?: string };
+          if (message.t === 'hello') {
+            fake.send({ t: 'welcome', brainNumber: 1 });
+          }
+        } catch {
+          // Ignore frames the test does not need to decode.
+        }
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  fake.url = `ws://127.0.0.1:${port}`;
+  fake.close = () =>
+    new Promise((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    });
+  fakeBrains.push(fake);
+  return Object.assign(fake, { wait: waiter.wait.bind(waiter) });
 }
 
 export async function openRawBody(port: number, bodyId: string) {
