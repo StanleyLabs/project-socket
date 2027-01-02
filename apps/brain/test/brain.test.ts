@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,14 @@ import { createBrainClock, type BrainClock } from '../src/clock.ts';
 import { openDataFolder, type DataFolder } from '../src/data-folder.ts';
 import type { BrainEventMap } from '../src/events/events.ts';
 import { ActionLogError, type ActionLog, type NewLogEntry } from '../src/log/action-log.ts';
+import {
+  ERROR_MESSAGE_LIMIT,
+  ERROR_REPEAT_MS,
+  cleanedErrorLine,
+  createErrorPrinter,
+  formatCrash,
+  printable,
+} from '../src/main.ts';
 import type { TimerHandle } from '../src/server/server.ts';
 
 const SECRET_ARG = 'never-print-this-argument';
@@ -293,8 +301,33 @@ function spawnTracked(command: string, args: string[], options: { env?: NodeJS.P
   };
 }
 
-function spawnMain(env: NodeJS.ProcessEnv) {
-  return spawnTracked(process.execPath, [mainSrc], { env: { ...process.env, ...env } });
+function spawnMain(env: NodeJS.ProcessEnv, extraArgs: string[] = []) {
+  return spawnTracked(process.execPath, [...extraArgs, mainSrc], { env: { ...process.env, ...env } });
+}
+
+function folderSizeBlocks(dir: string): number {
+  let total = 0;
+  for (const name of readdirSync(dir)) {
+    total += statSync(path.join(dir, name)).size;
+  }
+  return Math.ceil(total / 512) + 8;
+}
+
+function spawnMainLimited(env: NodeJS.ProcessEnv, limitBlocks: number) {
+  return spawnTracked(
+    'bash',
+    ['-c', `trap "" XFSZ; ulimit -S -f ${limitBlocks}; exec node ${JSON.stringify(mainSrc)}`],
+    { env: { ...process.env, ...env } },
+  );
+}
+
+async function prepareLimitedDir(prefix: string): Promise<{ dir: string; limitBlocks: number }> {
+  const dir = tempDir(prefix);
+  const starter = spawnMain({ DATA_DIR: dir, PORT: '0' });
+  await waitForOutput(starter.stdout, /Listening on 127\.0\.0\.1:\d+/, 'prepare listen');
+  starter.child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
+  await starter.exited;
+  return { dir, limitBlocks: folderSizeBlocks(dir) };
 }
 
 async function waitForOutput(read: () => string, pattern: RegExp, label: string, ms = 10_000): Promise<RegExpMatchArray> {
@@ -716,5 +749,114 @@ describe('main.ts', () => {
     expect(portText.split(/\r?\n/).filter((line) => line.trim() !== '')).toHaveLength(1);
     expect(portText).toMatch(/PORT/);
     expect(portText).not.toMatch(/^\s*at /m);
+  });
+
+  it('imports main.ts helpers without starting the brain', () => {
+    expect(printable('ok')).toBe('ok');
+    expect(ERROR_REPEAT_MS).toBe(60_000);
+    expect(ERROR_MESSAGE_LIMIT).toBe(100);
+  });
+
+  it('prints one cleaned error line, at most once a minute, with a count, and remembers 100 messages', () => {
+    const lines: string[] = [];
+    let now = 1_000;
+    const print = createErrorPrinter({
+      now: () => now,
+      write: (line) => lines.push(line),
+    });
+
+    print(new Error(`disk exploded\nsecond line ${SECRET_ARG}`));
+    expect(lines).toEqual(['disk exploded']);
+    print(new Error('disk exploded'));
+    print(new Error('disk exploded'));
+    expect(lines).toEqual(['disk exploded']);
+
+    now += ERROR_REPEAT_MS;
+    print(new Error('disk exploded'));
+    expect(lines).toEqual(['disk exploded', 'disk exploded (3)']);
+
+    const dirty = cleanedErrorLine(new Error('bad\u001b[31m\nstack'));
+    expect(dirty).toBe('bad?[31m');
+    expect(dirty).not.toContain('\u001b');
+    expect(cleanedErrorLine('plain')).toBe('plain');
+
+    lines.length = 0;
+    now = 5_000;
+    const capped = createErrorPrinter({
+      now: () => now,
+      write: (line) => lines.push(line),
+    });
+    for (let index = 0; index < ERROR_MESSAGE_LIMIT + 1; index += 1) {
+      capped(new Error(`msg-${index}`));
+    }
+    expect(lines).toHaveLength(ERROR_MESSAGE_LIMIT + 1);
+    capped(new Error('msg-0'));
+    expect(lines.at(-1)).toBe('msg-0');
+  });
+
+  it('formats a crash with its message and stack, without action arguments', () => {
+    const error = new Error('crash-format-test');
+    const text = formatCrash(error);
+    expect(text).toContain('crash-format-test');
+    expect(text).toMatch(/^\s*at /m);
+    expect(text).not.toContain(SECRET_ARG);
+    expect(formatCrash('plain-crash')).toContain('plain-crash');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'prints one cleaned runtime error, then suppresses the same line for a minute',
+    async () => {
+      const { dir, limitBlocks } = await prepareLimitedDir('brain-ulimit-');
+      const proc = spawnMainLimited({ DATA_DIR: dir, PORT: '0' }, limitBlocks);
+      const listen = await waitForOutput(proc.stdout, /Listening on 127\.0\.0\.1:(\d+)/, 'limited listen');
+      await openBody(Number(listen[1]));
+      await waitForOutput(proc.stderr, /\S/, 'runtime error line', 8_000);
+      const first = proc.stderr();
+      const firstLines = first.split(/\r?\n/).filter((line) => line.trim() !== '');
+      expect(firstLines.length).toBeGreaterThan(0);
+      expect(firstLines[0]?.includes('\n')).toBe(false);
+      expect(first).not.toContain(SECRET_ARG);
+      expect(first).not.toContain('\u001b');
+      const snapshot = proc.stderr();
+      await sleep(400);
+      expect(proc.stderr()).toBe(snapshot);
+      proc.child.kill('SIGTERM');
+      await proc.exited;
+    },
+  );
+
+  it('prints a crash message and stack, then exits 1, without action arguments', async () => {
+    const dir = tempDir('brain-crash-print-');
+    const preload = path.join(tempDir('brain-crash-preload-'), 'crash-preload.mjs');
+    writeFileSync(
+      preload,
+      `setTimeout(() => {
+         throw new Error('preload-crash-test');
+       }, 1500);
+`,
+    );
+    const proc = spawnMain({ DATA_DIR: dir, PORT: '0' }, ['--import', pathToFileURL(preload).href]);
+    const listen = await waitForOutput(proc.stdout, /Listening on 127\.0\.0\.1:(\d+)/, 'crash listen');
+    const body = await openBody(Number(listen[1]));
+    const result = await proc.exited;
+    expect(result.code).toBe(1);
+    expect(proc.stderr()).toContain('preload-crash-test');
+    expect(proc.stderr()).toMatch(/^\s*at /m);
+    expect(proc.stderr()).not.toContain(SECRET_ARG);
+    expect(`${proc.stdout()}${proc.stderr()}`).not.toContain(SECRET_ARG);
+    body.socket.close();
+  });
+
+  it.skipIf(process.platform === 'win32')('prints how many log entries could not be saved on close', async () => {
+    const { dir, limitBlocks } = await prepareLimitedDir('brain-unsaved-');
+    const proc = spawnMainLimited({ DATA_DIR: dir, PORT: '0' }, limitBlocks);
+    const listen = await waitForOutput(proc.stdout, /Listening on 127\.0\.0\.1:(\d+)/, 'unsaved listen');
+    await openBody(Number(listen[1]));
+    await waitForOutput(proc.stderr, /\S/, 'unsaved write error', 8_000);
+    proc.child.kill('SIGTERM');
+    const result = await proc.exited;
+    expect(result.code === 0 || result.code === 1).toBe(true);
+    expect(proc.stderr()).toMatch(/\d+ unsaved/);
+    expect(proc.stderr()).not.toContain(SECRET_ARG);
   });
 });

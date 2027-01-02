@@ -8,9 +8,57 @@ const PRINT_LIMIT = 100;
 const CRASH_WAIT_MS = 100;
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
 
+export const ERROR_REPEAT_MS = 60_000;
+export const ERROR_MESSAGE_LIMIT = 100;
+
 export function printable(value: string): string {
   const cleaned = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, '?');
   return cleaned.length <= PRINT_LIMIT ? cleaned : cleaned.slice(0, PRINT_LIMIT);
+}
+
+export function cleanedErrorLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const line = text.split(/\r?\n/, 1)[0] ?? '';
+  return printable(line) || 'The brain hit a problem.';
+}
+
+export function createErrorPrinter(options?: {
+  now?: () => number;
+  write?: (line: string) => void;
+}): (error: unknown) => void {
+  const now = options?.now ?? Date.now;
+  const write = options?.write ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const remembered = new Map<string, { printedAt: number; count: number }>();
+
+  return (error: unknown) => {
+    const message = cleanedErrorLine(error);
+    const at = now();
+    const existing = remembered.get(message);
+    if (!existing) {
+      if (remembered.size >= ERROR_MESSAGE_LIMIT) {
+        const oldest = remembered.keys().next().value;
+        if (oldest !== undefined) remembered.delete(oldest);
+      }
+      remembered.set(message, { printedAt: at, count: 1 });
+      write(message);
+      return;
+    }
+    if (at - existing.printedAt >= ERROR_REPEAT_MS) {
+      write(existing.count > 1 ? `${message} (${existing.count})` : message);
+      existing.printedAt = at;
+      existing.count = 1;
+      return;
+    }
+    existing.count += 1;
+  };
+}
+
+export function formatCrash(error: unknown): string {
+  if (error instanceof Error) {
+    const stack = error.stack ?? `${error.name}: ${error.message}`;
+    return stack.replace(/[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '?');
+  }
+  return cleanedErrorLine(error);
 }
 
 function firstSentence(error: unknown): string {
@@ -30,10 +78,17 @@ async function main(): Promise<void> {
   let brain: Brain | undefined;
   let closing = false;
   let crashing = false;
+  let running = false;
+  const printError = createErrorPrinter();
 
-  const crash = () => {
+  const crash = (error: unknown) => {
     if (crashing) return;
     crashing = true;
+    try {
+      process.stderr.write(`${formatCrash(error)}\n`);
+    } catch {
+      // A failed crash print must not prevent the exit.
+    }
     try {
       brain?.stop();
     } catch {
@@ -55,7 +110,11 @@ async function main(): Promise<void> {
       onWarning(message) {
         writeLine(message.replace(/[\u0000-\u001F\u007F-\u009F]/g, '?'));
       },
+      onError(error) {
+        if (running) printError(error);
+      },
     });
+    running = true;
   } catch (error) {
     process.stderr.write(`${firstSentence(error)}\n`);
     process.exit(1);
@@ -91,7 +150,10 @@ async function main(): Promise<void> {
     }
     void running
       .close()
-      .then(() => {
+      .then((report) => {
+        if (report.unsaved > 0) {
+          process.stderr.write(`${report.unsaved} unsaved log entries\n`);
+        }
         process.exit(0);
       })
       .catch(() => {
