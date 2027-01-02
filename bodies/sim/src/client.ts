@@ -17,6 +17,7 @@ export const PROGRESS_RETRY_MS = 20;
 export const EXIT_WAIT_MS = 100;
 export const MAX_SOCKET_BYTES = 1024 * 1024;
 export const BACKED_UP_BYTES = 64 * 1024;
+export const STOP_KEEP_MS = 10_000;
 
 export type TimerHandle = number | object;
 
@@ -120,6 +121,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
   let progressTimer: TimerHandle | undefined;
   let reconnectTimer: TimerHandle | undefined;
   let readyWaiters: Array<() => void> = [];
+  let pendingStop: { source: 'voice' | 'key' | 'mouse' | 'button'; at: number } | undefined;
 
   const clear = (handle: TimerHandle | undefined): undefined => {
     if (handle !== undefined) timers.clearTimeout(handle);
@@ -162,8 +164,17 @@ export function startSimClient(options: SimClientOptions): SimClient {
   };
 
   const enqueue = (message: BodyToBrain) => {
+    if (!welcomed && message.t !== 'hello') return;
     outbox.enqueue(message);
     flush();
+  };
+
+  const sendPendingStop = () => {
+    const pending = pendingStop;
+    pendingStop = undefined;
+    if (!pending) return;
+    if (monoMs() - pending.at > STOP_KEEP_MS) return;
+    enqueue({ t: 'user_stop', source: pending.source });
   };
 
   const latestNow = (): number => {
@@ -313,6 +324,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
       }
       welcomed = true;
       print('connect');
+      sendPendingStop();
       sendPing();
       schedulePing();
       return;
@@ -415,6 +427,10 @@ export function startSimClient(options: SimClientOptions): SimClient {
   return {
     userStop(source) {
       stopExecutor();
+      if (!welcomed) {
+        pendingStop = { source, at: monoMs() };
+        return;
+      }
       enqueue({ t: 'user_stop', source });
     },
     dropConnection() {

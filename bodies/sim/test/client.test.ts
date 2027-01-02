@@ -101,6 +101,7 @@ type FakeBrain = {
   pause(): void;
   resume(): void;
   stopPong(): void;
+  releaseWelcome(): void;
   close: () => Promise<void>;
 };
 
@@ -162,6 +163,7 @@ function decodeFrames(buffer: Buffer): { frames: Array<{ opcode: number; payload
 async function startFakeBrain(options?: {
   silent?: boolean;
   welcome?: boolean;
+  holdWelcome?: boolean;
   pong?: boolean;
   brainNumber?: number;
   onMessage?: (text: string, fake: FakeBrain) => void;
@@ -171,7 +173,11 @@ async function startFakeBrain(options?: {
   let live: Socket | undefined;
   let pending = Buffer.alloc(0);
   let pong = options?.pong !== false;
+  let holdWelcome = options?.holdWelcome === true;
   const received: string[] = [];
+  const sendWelcome = () => {
+    fake.send(JSON.stringify({ t: 'welcome', brainNumber: options?.brainNumber ?? 1 }));
+  };
   const fake: FakeBrain = {
     url: '',
     received,
@@ -195,6 +201,10 @@ async function startFakeBrain(options?: {
     },
     stopPong() {
       pong = false;
+    },
+    releaseWelcome() {
+      holdWelcome = false;
+      sendWelcome();
     },
     close: async () => {},
   };
@@ -245,8 +255,8 @@ async function startFakeBrain(options?: {
         } catch {
           continue;
         }
-        if (message.t === 'hello' && options?.welcome !== false) {
-          fake.send(JSON.stringify({ t: 'welcome', brainNumber: options?.brainNumber ?? 1 }));
+        if (message.t === 'hello' && options?.welcome !== false && !holdWelcome) {
+          sendWelcome();
         }
         if (message.t === 'ping' && pong) {
           fake.send(JSON.stringify({ t: 'pong', id: message.id, brainTime: Date.now() }));
@@ -637,5 +647,109 @@ describe('sim client', () => {
     fake.sendOn(0, JSON.stringify({ t: 'stop', reason: 'late' }));
     await sleep(50);
     expect(printed.filter((line) => line === 'stop')).toHaveLength(0);
+  });
+
+  it('stops local work at once and sends only the newest user_stop after the next welcome', async () => {
+    const fake = await startFakeBrain({ holdWelcome: true });
+    const printed: string[] = [];
+    const client = startClient({ url: fake.url, printed });
+    await waitFor(() => fake.received.some((text) => text.includes('"hello"')), 'hello');
+    expect(fake.received.map((text) => (JSON.parse(text) as { t: string }).t)).toEqual(['hello']);
+    client.userStop('key');
+    await waitFor(() => printed.includes('stop'), 'local stop');
+    expect(fake.received.some((text) => text.includes('"user_stop"'))).toBe(false);
+    client.userStop('button');
+    fake.releaseWelcome();
+    await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'kept stop');
+    const types = fake.received.map((text) => JSON.parse(text) as { t: string; source?: string });
+    expect(types[0]?.t).toBe('hello');
+    const stop = types.find((item) => item.t === 'user_stop');
+    expect(stop).toMatchObject({ t: 'user_stop', source: 'button' });
+    expect(types.filter((item) => item.t === 'user_stop')).toHaveLength(1);
+    const helloAt = types.findIndex((item) => item.t === 'hello');
+    const stopAt = types.findIndex((item) => item.t === 'user_stop');
+    expect(stopAt).toBeGreaterThan(helloAt);
+  });
+
+  it('keeps a user_stop pressed while disconnected and sends it after the next welcome', async () => {
+    const fake = await startFakeBrain();
+    const printed: string[] = [];
+    const client = startClient({ url: fake.url, printed });
+    await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'first ping');
+    fake.closeSocket();
+    await waitFor(() => printed.some((line) => /disconnect/i.test(line)), 'disconnect');
+    client.userStop('key');
+    await waitFor(() => printed.filter((line) => line === 'stop').length >= 1, 'local stop while disconnected');
+    await waitFor(() => fake.received.filter((text) => text.includes('"hello"')).length >= 2, 'second hello');
+    await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'stop after welcome');
+    const messages = fake.received.map((text) => JSON.parse(text) as { t: string; source?: string });
+    const secondHello = messages.findIndex((item, index) => item.t === 'hello' && index > 0);
+    expect(secondHello).toBeGreaterThan(0);
+    expect(messages[secondHello]?.t).toBe('hello');
+    const after = messages.slice(secondHello);
+    expect(after[0]?.t).toBe('hello');
+    expect(after.some((item) => item.t === 'user_stop' && item.source === 'key')).toBe(true);
+    const stopAt = after.findIndex((item) => item.t === 'user_stop');
+    const pingAt = after.findIndex((item) => item.t === 'ping');
+    expect(stopAt).toBeGreaterThan(0);
+    if (pingAt !== -1) expect(stopAt).toBeLessThan(pingAt);
+  });
+
+  it('drops a kept user_stop that is more than 10 seconds old', async () => {
+    let mono = 0;
+    const fake = await startFakeBrain({ holdWelcome: true });
+    const printed: string[] = [];
+    const client = startClient({ url: fake.url, printed, monoMs: () => mono });
+    await waitFor(() => fake.received.some((text) => text.includes('"hello"')), 'hello');
+    client.userStop('key');
+    await waitFor(() => printed.includes('stop'), 'local stop');
+    mono = 10_001;
+    fake.releaseWelcome();
+    await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'ping after welcome');
+    expect(fake.received.some((text) => text.includes('"user_stop"'))).toBe(false);
+  });
+
+  it('sends a kept user_stop that is exactly 10 seconds old', async () => {
+    let mono = 0;
+    const fake = await startFakeBrain({ holdWelcome: true });
+    const client = startClient({ url: fake.url, monoMs: () => mono });
+    await waitFor(() => fake.received.some((text) => text.includes('"hello"')), 'hello');
+    client.userStop('voice');
+    expect(fake.received.some((text) => text.includes('"user_stop"'))).toBe(false);
+    mono = 10_000;
+    fake.releaseWelcome();
+    await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'stop at 10s');
+    const stop = fake.received
+      .map((text) => JSON.parse(text) as { t: string; source?: string })
+      .find((item) => item.t === 'user_stop');
+    expect(stop).toMatchObject({ t: 'user_stop', source: 'voice' });
+  });
+
+  it('does not keep results or progress from the old connection', async () => {
+    const fake = await startFakeBrain();
+    const client = startClient({ url: fake.url, switches: { abortEndMs: 200 } });
+    await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'ping');
+    fake.send(
+      JSON.stringify({
+        t: 'act',
+        actionId: 'old-wait',
+        capability: 'sim.wait',
+        args: { ms: 5_000 },
+        expiresAt: Date.now() + 10_000,
+      }),
+    );
+    await waitFor(() => fake.received.some((text) => text.includes('"old-wait"') && text.includes('"progress"')), 'progress');
+    fake.pause();
+    fake.closeSocket();
+    client.userStop('key');
+    fake.resume();
+    await waitFor(() => fake.received.filter((text) => text.includes('"hello"')).length >= 2, 'second hello');
+    await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'kept stop');
+    const messages = fake.received.map((text) => JSON.parse(text) as { t: string; actionId?: string });
+    const secondHello = messages.findIndex((item, index) => item.t === 'hello' && index > 0);
+    const after = messages.slice(secondHello);
+    expect(after[0]?.t).toBe('hello');
+    expect(after.some((item) => item.t === 'result' && item.actionId === 'old-wait')).toBe(false);
+    expect(after.some((item) => item.t === 'progress' && item.actionId === 'old-wait')).toBe(false);
   });
 });

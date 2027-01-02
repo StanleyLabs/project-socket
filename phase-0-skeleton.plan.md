@@ -76,7 +76,7 @@ todos:
     status: completed
   - id: t25-sim-client
     content: "Task 25: Sim client"
-    status: pending
+    status: completed
   - id: t26-e2e
     content: "Task 26: End-to-end - done-when lines"
     status: pending
