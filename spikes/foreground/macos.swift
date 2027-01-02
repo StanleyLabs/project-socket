@@ -2,6 +2,7 @@
 // watches real input, and never stores which keys the person pressed.
 import AppKit
 import ApplicationServices
+import Darwin
 import Foundation
 
 let nudgePx = 8.0
@@ -212,6 +213,12 @@ final class InputWatch {
   init(injectedOnly: Bool) { self.injectedOnly = injectedOnly }
 
   func startTap() {
+    startTapReadyOnly()
+    emit(["event": "ready"])
+    CFRunLoopRun()
+  }
+
+  func startTapReadyOnly() {
     let mask =
       (1 << CGEventType.keyDown.rawValue) |
       (1 << CGEventType.leftMouseDown.rawValue) |
@@ -233,14 +240,13 @@ final class InputWatch {
     )
     guard let tap else {
       emit(["event": "error", "detail": "event tap failed; grant Accessibility"])
+      ControlWatch.shared?.killDriver()
       return
     }
     let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
     CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
     CGEvent.tapEnable(tap: tap, enable: true)
     start = CGEvent(source: nil)?.location
-    emit(["event": "ready"])
-    CFRunLoopRun()
   }
 
   func handle(type: CGEventType, event: CGEvent) {
@@ -252,12 +258,11 @@ final class InputWatch {
     }
     if injected { return }
     if type == .keyDown {
-      if event.getIntegerValueField(.keyboardEventKeycode) == 53 { emit(["event": "esc"]) }
-      else { emit(["event": "person"]) }
+      ControlWatch.shared?.stopNow("input")
       return
     }
     if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-      emit(["event": "person"])
+      ControlWatch.shared?.stopNow("input")
       return
     }
     if type == .mouseMoved {
@@ -268,29 +273,103 @@ final class InputWatch {
       let dy = point.y - start!.y
       if (dx * dx) + (dy * dy) > nudgePx * nudgePx {
         reportedMove = true
-        emit(["event": "person"])
+        ControlWatch.shared?.stopNow("input")
       }
     }
   }
 }
 
-final class FrontWatch {
+final class ControlWatch {
+  static var shared: ControlWatch?
+  let driverPid: Int32
+  let parentPid: Int32
   let target: Int
-  var last = 0
-  init(target: Int) { self.target = target }
+  var stopped = false
+  let input = InputWatch(injectedOnly: false)
+
+  init(driverPid: Int32, parentPid: Int32, target: Int) {
+    self.driverPid = driverPid
+    self.parentPid = parentPid
+    self.target = target
+  }
+
+  func killDriver() {
+    if driverPid > 0 { kill(driverPid, SIGTERM) }
+  }
+
+  func parentGone() -> Bool {
+    if parentPid <= 0 { return false }
+    return kill(parentPid, 0) != 0
+  }
+
+  func stopNow(_ why: String) {
+    if stopped { return }
+    stopped = true
+    killDriver()
+    emit(["event": "stop", "why": why])
+  }
 
   func run() {
+    ControlWatch.shared = self
+    input.startTapReadyOnly()
     emit(["event": "ready"])
-    Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+    emit(["event": "alive"])
+    Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+      if self.parentGone() {
+        self.killDriver()
+        exit(0)
+      }
       let front = frontInfo()
       let hwnd = front["hwnd"] as? Int ?? 0
-      if hwnd != 0 && hwnd != self.target && hwnd != self.last {
-        self.last = hwnd
-        emit(["event": "changed", "hwnd": hwnd])
-      }
+      if hwnd != 0 && hwnd != self.target { self.stopNow("front") }
+      emit(["event": "alive"])
     }
     RunLoop.current.run()
   }
+}
+
+func closeNote(pid: Int) -> Bool {
+  guard let app = NSRunningApplication(processIdentifier: pid_t(pid)) else { return true }
+  app.terminate()
+  return true
+}
+
+func runSign() {
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 720, height: 120),
+    styleMask: [.borderless],
+    backing: .buffered,
+    defer: false
+  )
+  window.level = .floating
+  window.isOpaque = false
+  window.backgroundColor = NSColor(calibratedRed: 0.7, green: 0.08, blue: 0.08, alpha: 1)
+  window.center()
+  var frame = window.frame
+  if let screen = NSScreen.main {
+    frame.origin.y = screen.visibleFrame.maxY - 150
+    frame.origin.x = screen.visibleFrame.midX - 360
+    window.setFrame(frame, display: true)
+  }
+  let label = NSTextField(labelWithString: "Press any key to stop")
+  label.font = NSFont.boldSystemFont(ofSize: 32)
+  label.textColor = .white
+  label.alignment = .center
+  label.frame = window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 720, height: 120)
+  window.contentView = label
+  window.orderFrontRegardless()
+  emit(["event": "ready"])
+  DispatchQueue.global(qos: .userInteractive).async {
+    while let line = readLine() {
+      if line == "stop" {
+        DispatchQueue.main.async { window.close(); app.terminate(nil) }
+        break
+      }
+    }
+  }
+  app.run()
 }
 
 func runDecoy() {
@@ -341,21 +420,23 @@ func runDecoy() {
 let args = CommandLine.arguments
 let mode = args.count > 1 ? args[1] : "serve"
 
-if mode == "watch-input" {
-  InputWatch(injectedOnly: false).startTap()
+if mode == "watch" {
+  let driverPid = args.count > 2 ? Int32(args[2]) ?? 0 : 0
+  let parentPid = args.count > 3 ? Int32(args[3]) ?? 0 : 0
+  let hwnd = args.count > 4 ? Int(args[4]) ?? 0 : 0
+  ControlWatch(driverPid: driverPid, parentPid: parentPid, target: hwnd).run()
   exit(0)
 }
 if mode == "watch-injected" {
   InputWatch(injectedOnly: true).startTap()
   exit(0)
 }
-if mode == "watch-front" {
-  let hwnd = args.count > 2 ? Int(args[2]) ?? 0 : 0
-  FrontWatch(target: hwnd).run()
-  exit(0)
-}
 if mode == "decoy" {
   runDecoy()
+  exit(0)
+}
+if mode == "sign" {
+  runSign()
   exit(0)
 }
 
@@ -385,6 +466,8 @@ while let line = readLine() {
   case "release":
     releaseHeld()
     result = ["ok": true]
+  case "close":
+    result = ["ok": closeNote(pid: msg["pid"] as? Int ?? 0)]
   case "settings":
     result = settingsInfo()
   case "notepad":

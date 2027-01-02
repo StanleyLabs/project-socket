@@ -12,10 +12,11 @@ const INTERRUPT_COUNT = 10;
 const SENTENCE = 'Milk and eggs from the shop.';
 const SPECIAL = "Hello $5, it's café 😀";
 const MISS = 'recieve';
-const ESC_GAP_MS = 1500;
-const HUMAN_WAIT_MS = 120_000;
-const NUDGE_NOTE = 'Nudges of a few pixels do not count.';
+const TYPE_LIMIT_MS = 10_000;
+const HEARTBEAT_STALE_MS = 250;
+const GROUP = 8;
 const LONG_TEXT = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD'.repeat(6);
+const HOLD_TEXT = 'the agent keeps typing until a real stop arrives now please '.repeat(8);
 
 type Reply = Record<string, unknown>;
 type TypeMethod = 'type_text' | 'type_text_paced' | 'type_text_desktop' | 'press_key';
@@ -27,7 +28,11 @@ type Host = {
 
 type Watch = {
   child: ChildProcess;
-  events: Array<{ at: number; event: string }>;
+  events: Array<{ at: number; event: string; why?: string }>;
+  stop(): void;
+};
+
+type Sign = {
   stop(): void;
 };
 
@@ -36,6 +41,18 @@ type Decoy = {
   pid: number;
   read(): Promise<string>;
   stop(): void;
+};
+
+type Bound = { pid: number; windowId: number; driver: Driver; file: string };
+
+type TypeOutcome = {
+  typed: string;
+  live: string;
+  stopped: boolean;
+  why: string;
+  stopMs: number | undefined;
+  charsAfter: number;
+  timedOut: boolean;
 };
 
 function sleep(ms: number): Promise<void> {
@@ -56,6 +73,10 @@ function textOf(value: unknown): string {
 
 function numOf(value: unknown): number {
   return typeof value === 'number' ? value : Number(value);
+}
+
+function gone(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
 }
 
 function startHost(): Host {
@@ -134,16 +155,16 @@ function startHost(): Host {
   };
 }
 
-function startWatch(mode: 'watch-input' | 'watch-front' | 'watch-injected', arg = ''): Watch {
-  const child =
-    process.platform === 'win32'
-      ? spawn(
-          'powershell.exe',
-          ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows.ps1'), mode, arg],
-          { stdio: ['pipe', 'pipe', 'pipe'] },
-        )
-      : spawn('swift', [path.join(ROOT, 'macos.swift'), mode, arg], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const events: Array<{ at: number; event: string }> = [];
+function startHelper(mode: string, args: string[]): ChildProcess {
+  return process.platform === 'win32'
+    ? spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows.ps1'), mode, ...args], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    : spawn('swift', [path.join(ROOT, 'macos.swift'), mode, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+function collectEvents(child: ChildProcess): Array<{ at: number; event: string; why?: string }> {
+  const events: Array<{ at: number; event: string; why?: string }> = [];
   let buffer = '';
   child.stdout?.on('data', (chunk: Buffer) => {
     buffer += chunk.toString('utf8');
@@ -154,8 +175,8 @@ function startWatch(mode: 'watch-input' | 'watch-front' | 'watch-injected', arg 
       buffer = buffer.slice(cut + 1);
       if (line === '') continue;
       try {
-        const msg = JSON.parse(line) as { event?: string };
-        if (typeof msg.event === 'string') events.push({ at: now(), event: msg.event });
+        const msg = JSON.parse(line) as { event?: string; why?: string };
+        if (typeof msg.event === 'string') events.push({ at: now(), event: msg.event, why: msg.why });
       } catch {
         // Ignore lines that are not JSON.
       }
@@ -164,6 +185,12 @@ function startWatch(mode: 'watch-input' | 'watch-front' | 'watch-injected', arg 
   child.stderr?.on('data', (chunk: Buffer) => {
     process.stderr.write(chunk);
   });
+  return events;
+}
+
+function startWatch(driverPid: number, hwnd: number): Watch {
+  const child = startHelper('watch', [String(driverPid), String(process.pid), String(hwnd)]);
+  const events = collectEvents(child);
   return {
     child,
     events,
@@ -173,13 +200,44 @@ function startWatch(mode: 'watch-input' | 'watch-front' | 'watch-injected', arg 
   };
 }
 
+function startInjectedWatch(): Watch {
+  const child = startHelper('watch-injected', []);
+  const events = collectEvents(child);
+  return {
+    child,
+    events,
+    stop() {
+      child.kill();
+    },
+  };
+}
+
+async function startSign(): Promise<Sign> {
+  const child = startHelper('sign', []);
+  const events = collectEvents(child);
+  const deadline = now() + 20_000;
+  while (now() < deadline) {
+    if (events.some((item) => item.event === 'ready')) {
+      return {
+        stop() {
+          try {
+            child.stdin?.write('stop\n');
+          } catch {
+            // Already gone.
+          }
+          child.kill();
+        },
+      };
+    }
+    if (events.some((item) => item.event === 'error') || gone(child)) throw new Error('stop sign failed to start');
+    await sleep(20);
+  }
+  child.kill();
+  throw new Error('stop sign did not become ready');
+}
+
 async function startDecoy(): Promise<Decoy> {
-  const child =
-    process.platform === 'win32'
-      ? spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows.ps1'), 'decoy'], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-        })
-      : spawn('swift', [path.join(ROOT, 'macos.swift'), 'decoy'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = startHelper('decoy', []);
   let nextId = 1;
   let buffer = '';
   let hwnd = 0;
@@ -268,10 +326,28 @@ async function waitReady(watch: Watch, ms = 20_000): Promise<void> {
   const deadline = now() + ms;
   while (now() < deadline) {
     if (watch.events.some((item) => item.event === 'ready')) return;
-    if (watch.events.some((item) => item.event === 'error')) throw new Error('watcher failed to start');
+    if (watch.events.some((item) => item.event === 'error') || gone(watch.child)) throw new Error('watcher failed to start');
     await sleep(20);
   }
   throw new Error('watcher did not become ready');
+}
+
+function lastAlive(watch: Watch): number | undefined {
+  for (let i = watch.events.length - 1; i >= 0; i -= 1) {
+    const item = watch.events[i];
+    if (item !== undefined && (item.event === 'alive' || item.event === 'ready')) return item.at;
+  }
+  return undefined;
+}
+
+function watchHealthy(watch: Watch | undefined): boolean {
+  if (watch === undefined || gone(watch.child)) return false;
+  const at = lastAlive(watch);
+  return at !== undefined && now() - at <= HEARTBEAT_STALE_MS;
+}
+
+function stopEvent(watch: Watch): { at: number; event: string; why?: string } | undefined {
+  return watch.events.find((item) => item.event === 'stop');
 }
 
 function groupsOf(text: string, size: number): string[] {
@@ -283,10 +359,6 @@ function groupsOf(text: string, size: number): string[] {
 
 function driverAnswer(result: ToolResult): string {
   return JSON.stringify({ ok: result.ok, text: result.text, data: result.data });
-}
-
-function frontChanged(watch: Watch): boolean {
-  return watch.events.some((item) => item.event === 'changed');
 }
 
 async function bringFront(host: Host, driver: Driver, pid: number, windowId: number): Promise<ToolResult> {
@@ -301,6 +373,7 @@ async function typeGroup(driver: Driver, pid: number, windowId: number, text: st
   if (method === 'press_key') {
     let last: ToolResult = { ok: true, text: '', data: {}, raw: {} };
     for (const ch of text) {
+      if (!driver.alive()) return { ok: false, text: 'driver ended', data: {}, raw: {} };
       last = await pressChar(driver, pid, windowId, ch);
       if (!last.ok) return last;
     }
@@ -367,7 +440,26 @@ async function waitFile(file: string, expected: string, ms = 2_000): Promise<str
   return last;
 }
 
-async function openBound(host: Host, file: string): Promise<{ pid: number; windowId: number; driver: Driver }> {
+async function stillOnTarget(host: Host, windowId: number, pid: number): Promise<boolean> {
+  const quick = await host.ask('quick');
+  const front = asRecord(quick['front']);
+  const focus = asRecord(quick['focus']);
+  return numOf(front['hwnd']) === windowId && numOf(focus['pid']) === pid && focus['password'] !== true;
+}
+
+async function readNote(host: Host, bound: Bound): Promise<string> {
+  return textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
+}
+
+async function closeNote(host: Host, bound: Bound): Promise<void> {
+  try {
+    await host.ask('close', { hwnd: bound.windowId, pid: bound.pid }, 5_000);
+  } catch {
+    // Closing must not hide the test result.
+  }
+}
+
+async function openBound(host: Host, file: string): Promise<Bound> {
   writeFileSync(file, '');
   const opened = await host.ask('open', { file }, 20_000);
   const pid = numOf(opened['pid']);
@@ -383,62 +475,152 @@ async function openBound(host: Host, file: string): Promise<{ pid: number; windo
   }
   await host.ask('focusWindow', { hwnd: windowId, pid });
   await sleep(150);
-  return { pid, windowId, driver };
+  return { pid, windowId, driver, file };
 }
 
-async function stillOnTarget(host: Host, windowId: number, pid: number): Promise<boolean> {
-  const quick = await host.ask('quick');
-  const front = asRecord(quick['front']);
-  const focus = asRecord(quick['focus']);
-  return numOf(front['hwnd']) === windowId && numOf(focus['pid']) === pid && focus['password'] !== true;
+async function finishBound(host: Host, bound: Bound, watch?: Watch, sign?: Sign): Promise<void> {
+  sign?.stop();
+  watch?.stop();
+  bound.driver.end();
+  await bound.driver.waitExit(1_000);
+  await closeNote(host, bound);
+}
+
+async function typeAll(
+  host: Host,
+  bound: Bound,
+  text: string,
+  method: TypeMethod,
+  groupSize = GROUP,
+  onWatch?: (watch: Watch) => void,
+): Promise<TypeOutcome> {
+  const watch = startWatch(bound.driver.pid, bound.windowId);
+  onWatch?.(watch);
+  await waitReady(watch);
+  if (process.argv.includes('--hold-type')) console.log(`WATCH ${watch.child.pid ?? 0}`);
+  if (!watchHealthy(watch)) {
+    bound.driver.end();
+    watch.stop();
+    throw new Error('watcher is missing or silent');
+  }
+  const sign = await startSign();
+  const started = now();
+  let typed = '';
+  let textAtStop = '';
+  let stopAt: number | undefined;
+  let why = '';
+  let timedOut = false;
+  const guard = setInterval(() => {
+    if (!watchHealthy(watch) || stopEvent(watch) !== undefined || !bound.driver.alive()) {
+      bound.driver.end();
+    }
+  }, 50);
+  try {
+    for (const group of groupsOf(text, groupSize)) {
+      if (now() - started >= TYPE_LIMIT_MS) {
+        timedOut = true;
+        bound.driver.end();
+        break;
+      }
+      if (!watchHealthy(watch)) {
+        why = 'watcher';
+        bound.driver.end();
+        break;
+      }
+      const hit = stopEvent(watch);
+      if (hit !== undefined || !bound.driver.alive()) {
+        stopAt = hit?.at ?? now();
+        why = hit?.why ?? 'ended';
+        textAtStop = await readNote(host, bound).catch(() => typed);
+        bound.driver.end();
+        break;
+      }
+      if (!(await stillOnTarget(host, bound.windowId, bound.pid))) {
+        stopAt = now();
+        why = 'front';
+        textAtStop = await readNote(host, bound).catch(() => typed);
+        bound.driver.end();
+        break;
+      }
+      const result = await typeGroup(bound.driver, bound.pid, bound.windowId, group, method).catch((error: unknown) => ({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+        data: {},
+        raw: {},
+      }));
+      if (!result.ok || !bound.driver.alive() || stopEvent(watch) !== undefined) {
+        const late = stopEvent(watch);
+        stopAt = late?.at ?? now();
+        why = late?.why ?? (result.ok ? 'ended' : result.text);
+        textAtStop = await readNote(host, bound).catch(() => typed);
+        bound.driver.end();
+        break;
+      }
+      typed += group;
+    }
+  } finally {
+    clearInterval(guard);
+    sign.stop();
+  }
+  const stopped = stopAt !== undefined || why === 'watcher' || !bound.driver.alive();
+  if (stopped && stopAt === undefined) stopAt = stopEvent(watch)?.at ?? now();
+  await bound.driver.waitExit(1_000);
+  const exitAt = now();
+  watch.stop();
+  const live = await readNote(host, bound).catch(() => typed);
+  const charsAfter = stopped ? Math.max(0, live.length - textAtStop.length) : 0;
+  return {
+    typed,
+    live,
+    stopped,
+    why,
+    stopMs: stopAt === undefined ? undefined : Math.max(0, exitAt - stopAt),
+    charsAfter,
+    timedOut,
+  };
 }
 
 async function main(): Promise<void> {
   if (process.platform !== 'win32' && process.platform !== 'darwin') {
     throw new Error('This throwaway runs on Windows and macOS only.');
   }
-  const skipHuman = process.argv.includes('--skip-human');
-  const humanOnly = process.argv.includes('--human-only') || process.argv.includes('--escape-only');
-  const escapeOnly = process.argv.includes('--escape-only');
   const work = mkdtempSync(path.join(tmpdir(), 'socket-fg-'));
   mkdirSync(work, { recursive: true });
   const report: Record<string, unknown> = { work, platform: process.platform };
   const host = startHost();
+  const selfCheck = process.argv.includes('--self-check');
+  const holdType = process.argv.includes('--hold-type');
+  const stopTrial = process.argv.includes('--stop-trial');
+  const skipHuman = process.argv.includes('--skip-human') || selfCheck || holdType || stopTrial;
   console.log(`Work folder ${work}`);
-  console.log('This test will take the real mouse and keyboard.');
-  console.log('Leave them alone until it asks you to take over, then to press Esc twice.');
-  const countdown = humanOnly ? 5 : 10;
-  for (let n = countdown; n > 0; n -= 1) {
-    console.log(`Starting in ${n}...`);
-    await sleep(1000);
+  if (!holdType) {
+    console.log('This test will take the real mouse and keyboard.');
+    console.log('Leave them alone until a stop test asks you to act.');
+    for (let n = selfCheck ? 3 : 5; n > 0; n -= 1) {
+      console.log(`Starting in ${n}...`);
+      await sleep(1000);
+    }
   }
 
-  const settings = await host.ask('settings');
-  report['settings'] = settings;
-  console.log(`Settings (unchanged): ${JSON.stringify(settings)}`);
-
   try {
-    let method: TypeMethod = 'press_key';
-    if (!humanOnly) {
+    if (holdType) {
+      report['hold'] = await runHold(host, work);
+    } else if (selfCheck) {
+      report['selfCheck'] = await runSelfCheck(host, work);
+    } else if (stopTrial) {
+      const label = process.argv[process.argv.indexOf('--stop-trial') + 1] ?? 'stop';
+      report['stop'] = await runStopTrial(host, work, label);
+    } else {
+      const settings = await host.ask('settings');
+      report['settings'] = settings;
+      console.log(`Settings (unchanged): ${JSON.stringify(settings)}`);
       report['keys'] = await probeKeys(host, work);
-      method = chosenMethod(report['keys']);
+      const method = chosenMethod(report['keys']);
       report['saves'] = await runSaves(host, work, method);
       report['speed'] = await runSpeed(host, work, method);
       report['interrupts'] = await runInterrupts(host, work, method);
       report['autocorrect'] = await runAutocorrect(host, work, method);
-    } else {
-      report['keys'] = { chosen: method, note: 'human-only uses the real-key method from the automated run' };
-    }
-    if (skipHuman) {
-      report['takeover'] = { skipped: true };
-      report['escape'] = { skipped: true };
-      console.log('Skipped the live takeover and Esc tests.');
-    } else if (escapeOnly) {
-      report['takeover'] = { skipped: true, note: 'already measured' };
-      report['escape'] = await runEscape(host, work, method);
-    } else {
-      report['takeover'] = await runTakeover(host, work, method);
-      report['escape'] = await runEscape(host, work, method);
+      if (skipHuman) console.log('Skipped the live stop tests.');
     }
   } finally {
     host.stop();
@@ -455,7 +637,7 @@ function chosenMethod(keys: unknown): TypeMethod {
   if (chosen === 'type_text' || chosen === 'type_text_paced' || chosen === 'type_text_desktop' || chosen === 'press_key') {
     return chosen;
   }
-  return 'type_text';
+  return 'press_key';
 }
 
 async function probeKeys(host: Host, work: string): Promise<Record<string, unknown>> {
@@ -465,49 +647,29 @@ async function probeKeys(host: Host, work: string): Promise<Record<string, unkno
   for (const method of methods) {
     const file = path.join(work, `keys-${method}.txt`);
     const bound = await openBound(host, file);
-    const injected = startWatch('watch-injected');
+    const injected = startInjectedWatch();
     await waitReady(injected);
     const started = now();
-    const typed = await typeGroup(bound.driver, bound.pid, bound.windowId, SPECIAL, method);
+    const typed = await typeAll(host, bound, SPECIAL, method);
     await sleep(250);
     const injectedCount = injected.events.filter((item) => item.event === 'injected').length;
     injected.stop();
-    const live = textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
-    bound.driver.end();
-    await bound.driver.waitExit(500);
+    const live = typed.live;
+    await finishBound(host, bound);
     const row = {
-      ok: typed.ok,
-      answer: driverAnswer(typed),
+      ok: !typed.stopped && live === SPECIAL,
       injectedKeys: injectedCount,
       live,
       ms: now() - started,
       realKeys: injectedCount > 0,
       matched: live === SPECIAL,
+      stopped: typed.stopped,
     };
     results[method] = row;
     console.log(`Key probe ${method}: ${JSON.stringify(row)}`);
-    if (!chosen && typed.ok && injectedCount > 0 && live === SPECIAL) chosen = method;
-    if (!typed.ok) console.log(`Driver answer for ${method}: ${driverAnswer(typed)}`);
+    if (!chosen && row.ok && injectedCount > 0) chosen = method;
   }
-  if (!chosen) {
-    for (const method of methods) {
-      const row = asRecord(results[method]);
-      if (row['ok'] === true && row['matched'] === true) {
-        chosen = method;
-        break;
-      }
-    }
-  }
-  if (!chosen) {
-    const sentence = path.join(work, 'keys-sentence.txt');
-    const bound = await openBound(host, sentence);
-    const typed = await typeGroup(bound.driver, bound.pid, bound.windowId, SENTENCE, 'press_key');
-    const live = textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
-    bound.driver.end();
-    results['press_key_sentence'] = { ok: typed.ok, answer: driverAnswer(typed), live, matched: live === SENTENCE };
-    if (typed.ok && live === SENTENCE) chosen = 'press_key';
-  }
-  if (!chosen) throw new Error(`No typing method landed the special string. ${JSON.stringify(results)}`);
+  if (!chosen) throw new Error(`No real-key method landed the special string. ${JSON.stringify(results)}`);
   console.log(`Chosen typing method: ${chosen}`);
   return { chosen, results };
 }
@@ -517,16 +679,15 @@ async function runSaves(host: Host, work: string, method: TypeMethod): Promise<u
   for (let i = 1; i <= SAVE_COUNT; i += 1) {
     const file = path.join(work, `save-${String(i).padStart(2, '0')}.txt`);
     const bound = await openBound(host, file);
-    const typed = await typeGroup(bound.driver, bound.pid, bound.windowId, SENTENCE, method);
-    if (!typed.ok) {
-      bound.driver.end();
-      throw new Error(`save ${i} type failed: ${driverAnswer(typed)}`);
+    const typed = await typeAll(host, bound, SENTENCE, method);
+    if (typed.stopped || typed.live !== SENTENCE) {
+      await finishBound(host, bound);
+      throw new Error(`save ${i} type failed: ${JSON.stringify(typed)}`);
     }
     const saved = await saveNote(bound.driver, bound.pid, bound.windowId);
-    bound.driver.end();
-    await bound.driver.waitExit(500);
     const disk = await waitFile(file, SENTENCE);
-    const row = { i, typed: typed.ok, saved: saved.ok, saveAnswer: driverAnswer(saved), disk, pass: saved.ok && disk === SENTENCE };
+    const row = { i, typed: typed.live, saved: saved.ok, saveAnswer: driverAnswer(saved), disk, pass: saved.ok && disk === SENTENCE };
+    await finishBound(host, bound);
     rows.push(row);
     console.log(`Save ${i}: ${row.pass ? 'pass' : 'FAIL'} ${row.saveAnswer}`);
     if (!row.pass) throw new Error(`Save ${i} failed. Driver answer: ${row.saveAnswer}. File: ${JSON.stringify(disk)}`);
@@ -539,35 +700,14 @@ async function runSpeed(host: Host, work: string, method: TypeMethod): Promise<u
   for (const size of [8, 16, 32]) {
     const file = path.join(work, `speed-${size}.txt`);
     const bound = await openBound(host, file);
-    const frontWatch = startWatch('watch-front', String(bound.windowId));
-    await waitReady(frontWatch);
     const started = now();
-    try {
-      for (const group of groupsOf(SENTENCE, size)) {
-        if (frontChanged(frontWatch) || !bound.driver.alive()) {
-          bound.driver.end();
-          throw new Error(`front window changed during group size ${size}`);
-        }
-        if (!(await stillOnTarget(host, bound.windowId, bound.pid))) {
-          bound.driver.end();
-          throw new Error(`front window or focused control changed before a group of ${size}`);
-        }
-        const typed = await typeGroup(bound.driver, bound.pid, bound.windowId, group, method);
-        if (!typed.ok) {
-          bound.driver.end();
-          throw new Error(`speed ${size} failed: ${driverAnswer(typed)}`);
-        }
-      }
-    } finally {
-      frontWatch.stop();
-    }
+    const typed = await typeAll(host, bound, SENTENCE, method, size);
     const ms = now() - started;
-    bound.driver.end();
-    await bound.driver.waitExit(500);
-    const live = textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
-    const row = { size, ms, live, aboutOneSecond: ms <= 1500, matched: live === SENTENCE };
+    await finishBound(host, bound);
+    const row = { size, ms, live: typed.live, aboutOneSecond: ms <= 1500, matched: typed.live === SENTENCE, stopped: typed.stopped };
     rows.push(row);
-    console.log(`Speed group ${size}: ${ms} ms, text ${JSON.stringify(live)}`);
+    console.log(`Speed group ${size}: ${ms} ms, text ${JSON.stringify(typed.live)}`);
+    if (!row.matched) throw new Error(`speed ${size} failed: ${JSON.stringify(row)}`);
   }
   return rows;
 }
@@ -577,66 +717,39 @@ async function runInterrupts(host: Host, work: string, method: TypeMethod): Prom
   for (let i = 1; i <= INTERRUPT_COUNT; i += 1) {
     const file = path.join(work, `int-${String(i).padStart(2, '0')}.txt`);
     const bound = await openBound(host, file);
-    const frontWatch = startWatch('watch-front', String(bound.windowId));
-    await waitReady(frontWatch);
     const cut = 8 + Math.floor(Math.random() * (LONG_TEXT.length / 2));
-    let typed = '';
-    let interrupted = false;
     let decoy: Decoy | undefined;
-    const killer = (async () => {
-      while (!interrupted && bound.driver.alive()) {
-        if (frontChanged(frontWatch)) {
-          interrupted = true;
-          bound.driver.end();
+    const typer = typeAll(host, bound, LONG_TEXT, method);
+    const opener = (async () => {
+      while (decoy === undefined) {
+        const live = await readNote(host, bound).catch(() => '');
+        if (live.length >= cut) {
+          decoy = await startDecoy();
           return;
         }
-        await sleep(5);
+        if (!bound.driver.alive()) return;
+        await sleep(20);
       }
     })();
-    const typer = (async () => {
-      for (const group of groupsOf(LONG_TEXT, 8)) {
-        if (interrupted || !bound.driver.alive()) break;
-        if (!(await stillOnTarget(host, bound.windowId, bound.pid))) break;
-        const result = await typeGroup(bound.driver, bound.pid, bound.windowId, group, method).catch((error: unknown) => ({
-          ok: false,
-          text: error instanceof Error ? error.message : String(error),
-          data: {},
-          raw: {},
-        }));
-        if (!result.ok) break;
-        typed += group;
-        if (typed.length >= cut && !interrupted && decoy === undefined) {
-          decoy = await startDecoy();
-        }
-      }
-    })();
-    await Promise.race([typer, sleep(20_000)]);
-    interrupted = true;
-    bound.driver.end();
-    await killer;
-    await bound.driver.waitExit(500);
-    await sleep(300);
-    const samples = [];
-    for (let n = 0; n < 6; n += 1) {
-      samples.push(asRecord(await host.ask('front')));
-      await sleep(50);
-    }
-    frontWatch.stop();
-    const pulledBack = samples.some((front) => numOf(front['hwnd']) === bound.windowId);
-    const note = textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
+    const typed = await typer;
+    await opener;
+    await sleep(200);
+    const front = asRecord(await host.ask('front'));
+    const pulledBack = numOf(front['hwnd']) === bound.windowId;
     const decoyText = decoy === undefined ? '' : await decoy.read();
     decoy?.stop();
     const extra = decoyText.startsWith('DO NOT TYPE HERE') ? decoyText.slice('DO NOT TYPE HERE'.length) : decoyText.replace('DO NOT TYPE HERE', '');
+    await finishBound(host, bound);
     const row = {
       i,
       cut,
-      typedBeforeInterrupt: typed,
-      note,
+      note: typed.live,
       decoy: decoyText,
       landedInDecoy: extra.length,
       extra,
       pulledBack,
-      frontAfter: samples,
+      stopMs: typed.stopMs,
+      charsAfter: typed.charsAfter,
     };
     rows.push(row);
     console.log(`Interrupt ${i}: cut ${cut}, decoy extra ${JSON.stringify(extra)}, pulled back ${pulledBack}`);
@@ -647,107 +760,109 @@ async function runInterrupts(host: Host, work: string, method: TypeMethod): Prom
 async function runAutocorrect(host: Host, work: string, method: TypeMethod): Promise<unknown> {
   const file = path.join(work, 'spell.txt');
   const bound = await openBound(host, file);
-  const typed = await typeGroup(bound.driver, bound.pid, bound.windowId, `${MISS} `, method);
+  const typed = await typeAll(host, bound, `${MISS} `, method);
   await sleep(400);
-  const live = textOf((await host.ask('read', { hwnd: bound.windowId, pid: bound.pid }))['text']);
-  bound.driver.end();
-  await bound.driver.waitExit(500);
+  const live = await readNote(host, bound);
+  await finishBound(host, bound);
   const changed = !live.toLowerCase().includes(MISS);
-  const row = { typed: typed.ok, answer: driverAnswer(typed), live, changed, miss: MISS };
+  const row = { live, changed, miss: MISS, stopped: typed.stopped };
   console.log(`Autocorrect: ${JSON.stringify(row)}`);
   return row;
 }
 
-async function runTakeover(host: Host, work: string, method: TypeMethod): Promise<unknown> {
-  const file = path.join(work, 'takeover.txt');
+async function runHold(host: Host, work: string): Promise<unknown> {
+  const file = path.join(work, 'hold.txt');
   const bound = await openBound(host, file);
-  const watch = startWatch('watch-input');
-  await waitReady(watch);
-  console.log(`TAKEOVER: move the mouse, then type. ${NUDGE_NOTE}`);
-  const started = now();
-  const typer = (async () => {
-    const text = 'the agent is typing a long line so you can take over now please keep going';
-    while (bound.driver.alive() && now() - started < HUMAN_WAIT_MS) {
-      for (const group of groupsOf(text, 8)) {
-        if (!bound.driver.alive()) return;
-        await typeGroup(bound.driver, bound.pid, bound.windowId, group, method).catch(() => undefined);
-      }
-    }
-  })();
-  let personAt: number | undefined;
-  while (now() - started < HUMAN_WAIT_MS) {
-    const hit = watch.events.find((item) => item.event === 'person');
-    if (hit) {
-      personAt = hit.at;
-      bound.driver.end();
-      break;
-    }
-    await sleep(5);
+  console.log(`DRIVER ${bound.driver.pid}`);
+  const typed = await typeAll(host, bound, HOLD_TEXT, 'press_key');
+  await finishBound(host, bound);
+  return typed;
+}
+
+function driverAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  await typer;
-  await bound.driver.waitExit(500);
-  watch.stop();
-  const heldBefore = await host.ask('held');
-  await host.ask('release');
-  const heldAfter = await host.ask('held');
-  if (personAt === undefined) throw new Error('No real mouse or keyboard input arrived. The takeover test needs you at the machine.');
-  const stopMs = now() - personAt;
-  const row = { stopMs, heldBefore, heldAfter, driverGone: !bound.driver.alive() };
-  console.log(`Takeover stop: ${stopMs} ms, held ${JSON.stringify({ heldBefore, heldAfter })}`);
+}
+
+async function runSelfCheck(host: Host, work: string): Promise<unknown> {
+  const watcherKill = await checkKillWatcher(host, work);
+  const testKill = await checkKillTest();
+  const row = { watcherKill, testKill, pass: watcherKill.pass && testKill.pass };
+  console.log(`Self-check: ${JSON.stringify(row)}`);
+  if (!row.pass) throw new Error(`self-check failed: ${JSON.stringify(row)}`);
   return row;
 }
 
-async function runEscape(host: Host, work: string, method: TypeMethod): Promise<unknown> {
-  const file = path.join(work, 'escape.txt');
+async function checkKillWatcher(host: Host, work: string): Promise<{ pass: boolean; driverGone: boolean; live: string }> {
+  const file = path.join(work, 'kill-watcher.txt');
   const bound = await openBound(host, file);
-  const watch = startWatch('watch-input');
-  await waitReady(watch);
-  console.log('ESC: press Esc twice while the notes window is in front.');
-  const started = now();
-  const typer = (async () => {
-    const text = 'waiting for escape escape escape escape escape';
-    while (bound.driver.alive() && now() - started < HUMAN_WAIT_MS) {
-      for (const group of groupsOf(text, 8)) {
-        if (!bound.driver.alive()) return;
-        await typeGroup(bound.driver, bound.pid, bound.windowId, group, method).catch(() => undefined);
-      }
-    }
-  })();
-  let first: number | undefined;
-  let secondAt: number | undefined;
-  let sawEsc = false;
-  while (now() - started < HUMAN_WAIT_MS) {
-    const escs = watch.events.filter((item) => item.event === 'esc');
-    if (escs.length >= 1 && !sawEsc) {
-      sawEsc = true;
-      console.log('Saw Esc. Press Esc again.');
-    }
-    if (escs.length >= 1 && first === undefined) first = escs[0]?.at;
-    const startEsc = first;
-    const second =
-      startEsc === undefined
-        ? undefined
-        : escs.find((item) => item.at !== startEsc && item.at >= startEsc && item.at - startEsc <= ESC_GAP_MS);
-    if (second !== undefined) {
-      secondAt = second.at;
-      bound.driver.end();
-      break;
-    }
-    if (first !== undefined && now() - first > ESC_GAP_MS) first = undefined;
-    await sleep(5);
+  let watch: Watch | undefined;
+  const typing = typeAll(host, bound, HOLD_TEXT, 'press_key', GROUP, (started) => {
+    watch = started;
+  });
+  const readyDeadline = now() + 15_000;
+  while (now() < readyDeadline && (watch === undefined || !watch.events.some((item) => item.event === 'ready'))) {
+    await sleep(20);
   }
-  await typer;
-  await bound.driver.waitExit(500);
-  watch.stop();
-  const before = await host.ask('held');
-  await host.ask('release');
-  const after = await host.ask('held');
-  if (secondAt === undefined) {
-    throw new Error(sawEsc ? 'Only one Esc was seen. Press Esc twice within a second and a half.' : 'Esc twice was not seen. The Esc test needs you at the machine.');
+  const typedDeadline = now() + 5_000;
+  while (now() < typedDeadline) {
+    const live = await readNote(host, bound).catch(() => '');
+    if (live.length > 0) break;
+    await sleep(50);
   }
-  const row = { stopMs: now() - secondAt, heldBeforeRelease: before, heldAfterRelease: after, sawEsc };
-  console.log(`Esc stop: ${JSON.stringify(row)}`);
-  return row;
+  watch?.stop();
+  const typed = await typing;
+  await sleep(400);
+  const driverGone = !bound.driver.alive() && !driverAlive(bound.driver.pid);
+  const live = await readNote(host, bound).catch(() => typed.live);
+  await finishBound(host, bound, watch);
+  const pass = driverGone && typed.live.length > 0;
+  console.log(`Kill watcher: driver gone ${driverGone}, text ${JSON.stringify(live)}, why ${typed.why}`);
+  return { pass, driverGone, live };
+}
+
+async function checkKillTest(): Promise<{ pass: boolean; driverGone: boolean; driverPid: number }> {
+  const child = spawn(process.execPath, [path.join(ROOT, 'run.ts'), '--hold-type'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: path.resolve(ROOT, '..', '..'),
+  });
+  let driverPid = 0;
+  let buf = '';
+  child.stdout?.on('data', (chunk: Buffer) => {
+    buf += chunk.toString('utf8');
+    const match = /DRIVER (\d+)/.exec(buf);
+    if (match?.[1] !== undefined) driverPid = Number(match[1]);
+    process.stdout.write(chunk);
+  });
+  child.stderr?.on('data', (chunk: Buffer) => process.stderr.write(chunk));
+  const deadline = now() + 20_000;
+  while (now() < deadline && !/WATCH \d+/.test(buf)) await sleep(50);
+  const driverMatch = /DRIVER (\d+)/.exec(buf);
+  driverPid = driverMatch?.[1] === undefined ? 0 : Number(driverMatch[1]);
+  if (driverPid === 0 || !/WATCH \d+/.test(buf)) {
+    child.kill();
+    throw new Error('hold-type did not start the driver and watcher');
+  }
+  await sleep(800);
+  child.kill();
+  await sleep(800);
+  const driverGone = !driverAlive(driverPid);
+  console.log(`Kill test: driver ${driverPid} gone ${driverGone}`);
+  return { pass: driverGone, driverGone, driverPid };
+}
+
+export async function runStopTrial(host: Host, work: string, label: string): Promise<TypeOutcome> {
+  const file = path.join(work, `${label}.txt`);
+  const bound = await openBound(host, file);
+  console.log(`STOP TEST ${label}: act now. Typing stops after 10 seconds either way.`);
+  const typed = await typeAll(host, bound, HOLD_TEXT, 'press_key');
+  await finishBound(host, bound);
+  console.log(`STOP TEST ${label}: ${JSON.stringify(typed)}`);
+  return typed;
 }
 
 const startedAsProgram = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

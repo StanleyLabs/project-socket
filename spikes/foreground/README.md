@@ -12,9 +12,9 @@ From the repository root:
 node spikes/foreground/run.ts
 ```
 
-Leave the keyboard and mouse alone until it asks you to take over, then to press Esc twice.
+Leave the keyboard and mouse alone except during a stop test. Any real key, click, or mouse move beyond a nudge stops him. One Esc is enough.
 
-`--skip-human` runs only the parts that do not need you. `--human-only` runs the takeover and Esc tests.
+`--skip-human` runs only the parts that do not need you. `--self-check` kills the watcher and the test while he types. `--stop-trial NAME` runs one live stop.
 
 On this PC, Cua Driver 0.90.0 is already at:
 

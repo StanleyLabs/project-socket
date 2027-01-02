@@ -194,12 +194,16 @@ export class Driver {
     return { ok: raw['isError'] !== true, text, data, raw };
   }
 
+  gone(): boolean {
+    return this.child.exitCode !== null || this.child.signalCode !== null;
+  }
+
   alive(): boolean {
-    return this.dead === null && this.child.exitCode === null;
+    return this.dead === null && !this.gone();
   }
 
   end(): void {
-    if (this.child.exitCode === null) this.child.kill();
+    if (!this.gone()) this.child.kill();
     try {
       rmSync(this.manifestFolder, { recursive: true, force: true });
     } catch {
@@ -208,7 +212,7 @@ export class Driver {
   }
 
   waitExit(ms: number): Promise<void> {
-    if (this.child.exitCode !== null) return Promise.resolve();
+    if (this.gone()) return Promise.resolve();
     return new Promise((resolve) => {
       const timer = setTimeout(resolve, ms);
       this.child.once('exit', () => {

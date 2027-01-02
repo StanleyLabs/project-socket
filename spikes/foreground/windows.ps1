@@ -2,7 +2,9 @@
 # watches real input, and never stores which keys the person pressed.
 param(
   [Parameter(Position = 0)][string]$Mode = 'serve',
-  [Parameter(Position = 1)][string]$Arg1 = ''
+  [Parameter(Position = 1)][string]$Arg1 = '',
+  [Parameter(Position = 2)][string]$Arg2 = '',
+  [Parameter(Position = 3)][string]$Arg3 = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +55,8 @@ public static class FgWin {
   [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr lib, WinEventProc cb, uint pid, uint thread, uint flags);
   [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
 
   const int WH_KEYBOARD_LL = 13;
   const int WH_MOUSE_LL = 14;
@@ -70,6 +74,7 @@ public static class FgWin {
   const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
   const uint EVENT_SYSTEM_FOREGROUND = 3;
   const uint WINEVENT_OUTOFCONTEXT = 0;
+  const uint WM_CLOSE = 0x0010;
   const int NUDGE_PX = 8;
 
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X; public int Y; }
@@ -95,6 +100,11 @@ public static class FgWin {
   static int injectedKeys;
   static Form decoyForm;
   static TextBox decoyBox;
+  static Form signForm;
+  static int driverPid;
+  static int parentPid;
+  static int stopOnce;
+  static System.Windows.Forms.Timer beat;
 
   static void Emit(object o) {
     lock (Json) {
@@ -224,6 +234,30 @@ public static class FgWin {
     mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, UIntPtr.Zero);
   }
 
+  static void KillDriver() {
+    if (driverPid <= 0) return;
+    try {
+      var proc = Process.GetProcessById(driverPid);
+      if (!proc.HasExited) proc.Kill();
+    } catch { }
+  }
+
+  static bool ParentGone() {
+    if (parentPid <= 0) return false;
+    try {
+      var proc = Process.GetProcessById(parentPid);
+      return proc.HasExited;
+    } catch {
+      return true;
+    }
+  }
+
+  static void StopNow(string why) {
+    if (Interlocked.Exchange(ref stopOnce, 1) != 0) return;
+    KillDriver();
+    Emit(D("event", "stop", "why", why));
+  }
+
   static IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam) {
     if (nCode >= 0) {
       int msg = wParam.ToInt32();
@@ -231,8 +265,7 @@ public static class FgWin {
         var info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
         bool injected = (info.flags & LLKHF_INJECTED) != 0;
         if (injected) Interlocked.Increment(ref injectedKeys);
-        else if (info.vkCode == 0x1B) Emit(D("event", "esc"));
-        else Emit(D("event", "person"));
+        else StopNow("input");
       }
     }
     return CallNextHookEx(kbHook, nCode, wParam, lParam);
@@ -245,7 +278,7 @@ public static class FgWin {
       if (!injected) {
         int msg = wParam.ToInt32();
         if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) {
-          Emit(D("event", "person"));
+          StopNow("input");
         } else if (msg == WM_MOUSEMOVE) {
           if (!haveStart) { startPt = info.pt; haveStart = true; }
           else if (!reportedMove) {
@@ -253,7 +286,7 @@ public static class FgWin {
             int dy = info.pt.Y - startPt.Y;
             if ((dx * dx) + (dy * dy) > NUDGE_PX * NUDGE_PX) {
               reportedMove = true;
-              Emit(D("event", "person"));
+              StopNow("input");
             }
           }
         }
@@ -282,7 +315,103 @@ public static class FgWin {
   }
 
   static void FrontChanged(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
-    if (hwnd.ToInt64() != watchHwnd) Emit(D("event", "changed", "hwnd", hwnd.ToInt64()));
+    IntPtr front = GetForegroundWindow();
+    if (front != IntPtr.Zero && front.ToInt64() != watchHwnd) StopNow("front");
+  }
+
+  static void Beat(object sender, EventArgs e) {
+    if (ParentGone()) {
+      KillDriver();
+      try { Application.Exit(); } catch { }
+      return;
+    }
+    if (watchHwnd != 0) {
+      IntPtr front = GetForegroundWindow();
+      if (front != IntPtr.Zero && front.ToInt64() != watchHwnd) StopNow("front");
+    }
+    Emit(D("event", "alive"));
+  }
+
+  public static void WatchControl(int driver, int parent, long hwnd) {
+    Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+    driverPid = driver;
+    parentPid = parent;
+    watchHwnd = hwnd;
+    stopOnce = 0;
+    kbKeep = KeyboardHook;
+    msKeep = MouseHook;
+    frontKeep = FrontChanged;
+    IntPtr mod = GetModuleHandle(null);
+    kbHook = SetWindowsHookEx(WH_KEYBOARD_LL, kbKeep, mod, 0);
+    msHook = SetWindowsHookEx(WH_MOUSE_LL, msKeep, mod, 0);
+    frontHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, frontKeep, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (kbHook == IntPtr.Zero || msHook == IntPtr.Zero) {
+      Emit(D("event", "error", "detail", "hook failed"));
+      KillDriver();
+      return;
+    }
+    GetCursorPos(out startPt);
+    haveStart = true;
+    reportedMove = false;
+    beat = new System.Windows.Forms.Timer();
+    beat.Interval = 100;
+    beat.Tick += Beat;
+    beat.Start();
+    Emit(D("event", "ready"));
+    Emit(D("event", "alive"));
+    Application.Run();
+    if (beat != null) beat.Stop();
+    UnhookWindowsHookEx(kbHook);
+    UnhookWindowsHookEx(msHook);
+    if (frontHook != IntPtr.Zero) UnhookWinEvent(frontHook);
+  }
+
+  public class SignForm : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+  }
+
+  public static void RunSign() {
+    Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+    Application.EnableVisualStyles();
+    signForm = new SignForm();
+    signForm.Text = "Stop";
+    signForm.FormBorderStyle = FormBorderStyle.None;
+    signForm.StartPosition = FormStartPosition.Manual;
+    signForm.TopMost = true;
+    signForm.ShowInTaskbar = false;
+    signForm.BackColor = System.Drawing.Color.FromArgb(180, 20, 20);
+    signForm.Width = 720;
+    signForm.Height = 120;
+    var screen = Screen.PrimaryScreen.WorkingArea;
+    signForm.Left = screen.Left + (screen.Width - signForm.Width) / 2;
+    signForm.Top = screen.Top + 24;
+    var label = new Label();
+    label.Text = "Press any key to stop";
+    label.ForeColor = System.Drawing.Color.White;
+    label.Font = new System.Drawing.Font("Segoe UI", 28, System.Drawing.FontStyle.Bold);
+    label.Dock = DockStyle.Fill;
+    label.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+    signForm.Controls.Add(label);
+    signForm.Shown += (s, e) => Emit(D("event", "ready"));
+    var reader = new Thread(() => {
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        if (line == "stop") {
+          try { signForm.BeginInvoke(new Action(() => signForm.Close())); } catch { }
+          break;
+        }
+      }
+    });
+    reader.IsBackground = true;
+    reader.Start();
+    Application.Run(signForm);
+  }
+
+  public static bool CloseNote(long hwnd) {
+    IntPtr h = new IntPtr(hwnd);
+    if (!IsWindow(h)) return true;
+    PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+    return true;
   }
 
   static IntPtr InjectedHook(int nCode, IntPtr wParam, IntPtr lParam) {
@@ -411,6 +540,37 @@ function Open-NoteFile([string]$file) {
   throw "window did not appear for $name"
 }
 
+function Close-NoteWindow([int64]$hwnd) {
+  [void][FgWin]::CloseNote($hwnd)
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($deadline.ElapsedMilliseconds -lt 2000) {
+    $save = [FgWin]::FindWindow('Notepad')
+    $dont = [FgWin]::FindWindow("Don't save")
+    if ($dont['ok'] -eq $true) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $btn = $root.FindFirst(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      (New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, "Don't save"))
+    )
+    if ($null -eq $btn) {
+      $btn = $root.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::NameProperty, "Don't Save"))
+      )
+    }
+    if ($null -ne $btn) {
+      $pat = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+      if ($null -ne $pat) { ([System.Windows.Automation.InvokePattern]$pat).Invoke() }
+    }
+  } catch { }
+  return @{ ok = $true }
+}
+
 function Read-Settings {
   $out = @{ ok = $true; culture = [string](Get-Culture).Name }
   try {
@@ -433,12 +593,8 @@ function Read-Settings {
   return $out
 }
 
-if ($Mode -eq 'watch-input') {
-  [FgWin]::WatchInput()
-  exit 0
-}
-if ($Mode -eq 'watch-front') {
-  [FgWin]::WatchFront([int64]$Arg1)
+if ($Mode -eq 'watch') {
+  [FgWin]::WatchControl([int]$Arg1, [int]$Arg2, [int64]$Arg3)
   exit 0
 }
 if ($Mode -eq 'watch-injected') {
@@ -447,6 +603,10 @@ if ($Mode -eq 'watch-injected') {
 }
 if ($Mode -eq 'decoy') {
   [FgWin]::RunDecoy()
+  exit 0
+}
+if ($Mode -eq 'sign') {
+  [FgWin]::RunSign()
   exit 0
 }
 
@@ -471,6 +631,7 @@ while ($true) {
       'read' { $result = @{ ok = $true; text = [FgWin]::ReadText([int64]$msg['hwnd']) } }
       'held' { $result = [FgWin]::Held() }
       'release' { [FgWin]::ReleaseHeld(); $result = @{ ok = $true } }
+      'close' { $result = Close-NoteWindow ([int64]$msg['hwnd']) }
       'settings' { $result = Read-Settings }
       'injected' { $result = @{ ok = $true; count = [FgWin]::TakeInjected() } }
       'notepad' { $result = @{ ok = $true; exe = (Get-NotepadExe) } }
