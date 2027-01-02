@@ -105,7 +105,7 @@ flowchart LR
 - Only the dispatcher can send `act`. Every skill step is its own action, with its own expiry, result and log entry.
 - The brain never imports code from `apps/desktop` or `bodies/`. Those bodies never import the brain.
 - The brain never sends a file path. The body makes the path inside `NOTE_DIR`.
-- Facts come from the body, never from the brain's own skill. After opening the window, the body reports what it really sees with the existing `observe` message. The brain gives those facts to Cedar and puts the approved facts in the `act`.
+- Facts come from the body, never from the brain's own skill. `effect` comes from a fixed table in the brain, one per capability, not from the body. When `create_note` runs, the body looks up the installed Notepad and sends its program, package family and publisher in an `observe` with sensor `app`. `open_note` is checked against those. After opening, a second `observe` with sensor `window` carries the full set, read from the live window. The brain gives those facts to Cedar and puts the approved facts in the `act`. If a skill puts any facts in its own arguments, refuse the action. Only the dispatcher adds them.
 - Images never share a connection with `act` and `stop`. This phase sends no images.
 - Untrusted text from the command, the model, the screen and the file never enters a system prompt as instructions.
 
@@ -115,12 +115,14 @@ flowchart LR
 
 - All model calls go through `apps/brain/src/models`. No provider SDK elsewhere.
 - One scheduler owns every language-model call. The Talker goes first and may cancel a Doer call. Phase 0.5 has no Talker yet, so the command call runs at once. A cancelled Doer call is retried unless its run was stopped.
-- The adapter talks only to Ollama on `127.0.0.1`, through the OpenAI-compatible address. A cloud model name is refused.
+- The adapter talks only to Ollama on `127.0.0.1`, through the OpenAI-compatible address. A cloud model name is refused: any name whose tag is `cloud` or ends in `-cloud`. Local names such as `gpt-oss:20b` and `hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` are allowed.
+- The adapter tells apart a cancel, a timeout and Ollama not running. A Doer call cancelled by the Talker is retried unless its run was stopped. A timeout is not retried.
+- The skill reply schema lives in one place. The adapter gets the schema with each request, and can also return plain text, for the Talker later.
 - The model name comes from `MODEL`. The default is `qwen3.5:4b`. Code never assumes one model.
-- At startup the brain loads the model and prints when it is ready. The 8 second limit starts after that.
+- At startup the brain loads the model and prints when it is ready. The 8 second limit starts after that. If Ollama is not running, try again every few seconds and say when it is ready. If Ollama is running but the model is missing, say which model is missing and keep retrying.
 - Thinking stays off.
 - The reply schema is strict: `skill`, `name` and `text`, with no extra fields. `skill` is `make_note` or `none`. Zod checks the reply even if Ollama promised valid JSON.
-- The note's name and text must both appear in what the user typed, ignoring case, spaces and punctuation at the ends. Otherwise the window says he was not sure, and nothing happens.
+- The note's name and text must match whole words, in order, in what the user typed, ignoring case, spaces and punctuation at the ends. The words inside each must be in order, but either one may come first. They must come from different parts of the typed command, and neither may be the instruction itself. `"make a note"` alone is always `"not sure"`. Test both `make a note called groceries that says milk and eggs` and `put milk and eggs in a note called groceries`. Otherwise the window says he was not sure, and nothing happens.
 - The text is at most 2,000 characters. Control characters are refused.
 
 **Skill**
@@ -134,9 +136,13 @@ flowchart LR
 
 - Every step passes the one Cedar check in `apps/brain/src/policy`. No rule means blocked.
 - There is no approval screen yet, so `ask` is refused and logged as `needs_approval`.
-- Each capability lists the facts it needs. `create_note` needs only the effect. `open_note` also needs the program, package and publisher. `type_note`, `save_note` and `check_note` need all of them: package family, publisher, program, window, control type, control class and effect. A missing needed fact is blocked.
+- Each capability lists the facts it needs. `create_note` needs only the effect. `open_note` also needs the program, package and publisher. `type_note`, `save_note` and `check_note` need all of them: package family, publisher, program, window, control type, control name, control class and effect. A missing needed fact is blocked.
+- `effect` comes from a fixed table in the brain, one per capability, not from the body. If a skill puts any facts in its own arguments, refuse the action. Only the dispatcher adds them.
 - Match the package family, the publisher and `Notepad.exe`. The body confirms the running program is in that package's real install folder. The versioned path is not in the policy.
-- The editor's ID is its control class, `RichEditD2DPT`.
+- The editor's ID is its control class, `RichEditD2DPT`. An unnamed control is blocked.
+- The window ID is what identifies the window. The title is an extra check, and may start with `*` when the note has unsaved changes. Code checks that the title is `<name>.txt - Notepad` or `*<name>.txt - Notepad` for the checked note name.
+- Facts are only valid for the connection, run and window they came from. The body does not know the run ID. Each observe carries the `actionId` of the action that caused it. The brain finds the run from that ID, and accepts it only if that action was given to this body, on this connection, in a run that is still active. A new observe, a reconnect or a stop clears the old facts. The result may arrive first, so the skill waits up to 2 seconds for the observe, then ends the run.
+- A body can only report facts about itself. `observe.data` JSON is at most 4,096 UTF-8 bytes. At most 10 observe messages per second per body. Observe never delays a stop or a result.
 - Labels from the body can raise risk. They never lower it.
 - The body compares the approved facts with the live window just before acting, and before each group. There is no second safe list in the body.
 - Raw clicks, keys and typed text stay `ask` unless the Cedar permit matches.
@@ -152,7 +158,7 @@ flowchart LR
 - The Windows body stores only its pairing, the highest brain number it has accepted, and a short record of work now running. The record holds action IDs and what is needed to end the driver, never memories, screenshots or typed text. It is deleted once the work has ended.
 - Before ending leftover work after a crash, match the process ID, program and start time, so the wrong program is never ended.
 - Without a clock measurement the body refuses actions and still obeys stop.
-- The driver's allowed list is fixed at launch, so it cannot start with no window and receive one later. Measure its start time. Start it while Notepad opens, unless a faster start is found that is just as strict. Prove that it refuses a second test Notepad window. The driver's docs say access is given per program, so the body's own check must hold either way.
+- The driver adapter takes its one allowed window when it starts, because that list cannot change later. Starting it without a window is an error. Measure its start time. Start it while Notepad opens, unless a faster start is found that is just as strict. Prove that it refuses a second test Notepad window. The driver's docs say access is given per program, so the body's own check must hold either way.
 - A stop ends the driver process.
 - Cua Driver stays pinned to 0.90.0, bounded mode, telemetry off.
 
@@ -165,7 +171,7 @@ flowchart LR
 
 **Tests**
 
-- Automated tests use a fake model and a fake driver, so they run on GitHub, on Linux and on macOS.
+- Automated tests use a fake model, a fake driver and a fake window reader, so they run on GitHub, on Linux and on macOS. Write the real driver and the real reader, but do not run them in batch 2.
 - The 20 varied runs live in `evals/` and use the real model and the real driver on this PC. They are not part of `pnpm test`.
 - Tests never call a paid API.
 - `THIRD_PARTY.md` is updated in the same task that adds a package.
@@ -178,10 +184,10 @@ The brain window reads one line at a time. The agent's name comes from `persona.
 2. The scheduler sends the skill list as the system prompt and your command as the user message.
 3. Zod checks the reply. Code rejects a bad reply, an unknown skill, a name or text that was not in what you typed, text over 2,000 characters, control characters, and a name the body would refuse.
 4. The skill starts a run and requests one action per step. The brain sends only the name and text, plus the facts the body observed and Cedar approved:
-   - `desktop.create_note` asks the body to make an empty `.txt` file in `NOTE_DIR`.
-   - `desktop.open_note` opens that file in its own Notepad window. The body starts the driver while Notepad opens, then reports the live facts with `observe`.
-   - `desktop.type_note` types the text into the editor.
-   - `desktop.save_note` saves with Ctrl+S.
+   - `desktop.create_note` asks the body to make an empty `.txt` file in `NOTE_DIR`. The body looks up the installed Notepad and sends program, package family and publisher in an `observe` with sensor `app` and the `actionId` of `create_note`.
+   - `desktop.open_note` is checked against those app facts. It opens that file in its own Notepad window. The body starts the driver with that one window, then reports the full live facts with an `observe` with sensor `window` and the `actionId` of `open_note`.
+   - `desktop.type_note` types the text into the editor. The title may start with `*` while the note has unsaved changes.
+   - `desktop.save_note` saves with Ctrl+S. After save the title no longer starts with `*`.
    - `desktop.check_note` compares the file and the window with the expected text and returns only yes or no. It may re-read for up to 2 seconds.
 5. The window shows the result and the time split.
 
@@ -219,7 +225,7 @@ Read on this PC on 1 January 2027. `RichEditD2DPT` is approved as the control cl
 | Package family | `Microsoft.WindowsNotepad_8wekyb3d8bbwe` |
 | Publisher | `CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US` |
 | Program | `Notepad.exe` in that package's real install folder |
-| Window | class `Notepad`, title `<name>.txt - Notepad`, the window this run opened |
+| Window | ID of the window this run opened; class `Notepad`; title `<name>.txt - Notepad`, or `*<name>.txt - Notepad` while unsaved |
 | Control type | `ControlType.Document` |
 | Control name | `Text editor` |
 | Control class | `RichEditD2DPT` |
@@ -232,7 +238,8 @@ Each of these has a test with the fake model and the fake driver. The local eval
 
 | Case | What happens |
 | --- | --- |
-| Ollama is not running | The window says so. No action is sent. |
+| Ollama is not running | The window says so, retries every few seconds, and says when it is ready. No action is sent. |
+| Ollama is running but the model is missing | The window names the missing model and keeps retrying. No action is sent. |
 | The reply is not the schema, or has extra fields | Zod rejects it. No action is sent. |
 | The reply is slower than 8 seconds after the model is ready | The call is cancelled. No action is sent. |
 | The request is unknown | The model returns `none`, or code treats the reply as unknown. No action is sent. |
@@ -272,18 +279,33 @@ Pass marks:
 One command, listening on `127.0.0.1` only, using the existing 0.40.26 copy:
 
 ```powershell
-$env:OLLAMA_HOST='127.0.0.1:11434'; $env:OLLAMA_MODELS="$env:LOCALAPPDATA\driver-speedtest\models"; $env:OLLAMA_NO_CLOUD='true'; & "$env:LOCALAPPDATA\driver-speedtest\ollama\ollama.exe" serve
+$env:OLLAMA_HOST='127.0.0.1:11434'; $env:OLLAMA_MODELS="$env:LOCALAPPDATA\driver-speedtest\models"; $env:OLLAMA_NO_CLOUD='true'; $env:OLLAMA_KEEP_ALIVE='-1'; & "$env:LOCALAPPDATA\driver-speedtest\ollama\ollama.exe" serve
+```
+
+`OLLAMA_KEEP_ALIVE=-1` keeps the loaded model until it is unloaded, or until Ollama itself exits. Before playing a game, unload it from the same copy:
+
+```powershell
+$env:OLLAMA_HOST='127.0.0.1:11434'; & "$env:LOCALAPPDATA\driver-speedtest\ollama\ollama.exe" stop qwen3.5:4b
 ```
 
 ## Batches
 
 **Batch 1**, no control of the PC: task 0, then tasks 1, 2, 3 and 6. Then one real check that the brain loads Qwen3.5 through Ollama and reports ready.
 
-Later batches control Notepad and wait for a separate OK.
+**Batch 2**, no control of the PC: the batch 1 fixes, then tasks 4, 5, 7, 8, 9, 10, 11 and 12. Use the fake driver and a fake window reader. Write the real ones too, but do not run them.
+
+**Batch 3**, after a separate OK, controls Notepad and the real Cua Driver:
+- Measure Cua Driver start time
+- Start the driver while Notepad opens
+- Prove the driver, or the body's own check, refuses a second test Notepad window
+- Real Notepad: matching editor, changed window, tab in an existing window, `check_note` against the real file and window, stop ends the real driver, real reader 500 ms limit
+- One real groceries command on this PC
+
+Later batches wait for a separate OK.
 
 ## Tasks
 
-Each task touches at most five files, except task 0, which is a move. `pnpm-lock.yaml` changes with any install and is not counted. Every task ends with typecheck, lint and tests passing, then a commit. While working, run only the test files being changed.
+Each task touches at most five files, except task 0, which is a move, and except where the batch 2 fact and observe rules need more files. `pnpm-lock.yaml` changes with any install and is not counted. Every task ends with typecheck, lint and tests passing, then a commit. While working, run only the test files being changed. Batch 2 starts with one commit of the batch 1 fixes.
 
 ### 0. Body kit
 - **Goal:** move the sim's client, clock, brain number, outbox and executor machine into `packages/body-kit`, used by the sim and later by the Windows body. Move those tests too. No behavior change. The client takes the body kind, capabilities and executor from the caller, so the sim can keep its own executor.
@@ -310,27 +332,27 @@ Each task touches at most five files, except task 0, which is a move. `pnpm-lock
 - **Depends on:** 2
 
 ### 4. Cedar facts
-- **Goal:** `decide()` receives string facts from the body: package family, publisher, program, window, control type, control class and effect. Each capability lists the facts it needs. A missing needed fact is blocked. Sim actions keep working with no facts.
-- **Files:** `apps/brain/src/policy/cedar.ts`, `apps/brain/src/policy/decide.ts`, `apps/brain/src/actions/dispatcher.ts`, `apps/brain/test/decide.test.ts`, `apps/brain/test/dispatcher.test.ts`
-- **Test:** a desktop action with the facts that capability needs and a matching rule is safe; a missing needed fact is blocked; a sim action with no facts still follows the current rules; a body label cannot lower risk.
+- **Goal:** `decide()` receives string facts: package family, publisher, program, window, control type, control name, control class and effect. Effect comes from a fixed table in the brain. Each capability lists the facts it needs. A missing needed fact is blocked. Observe with sensor `app` or `window` is accepted only when its `actionId` was given to this body, on this connection, in a still-active run. Sim actions keep working with no facts.
+- **Files:** `apps/brain/src/policy/cedar.ts`, `apps/brain/src/policy/decide.ts`, `apps/brain/src/actions/dispatcher.ts`, `apps/brain/src/facts.ts`, `apps/brain/src/server/server.ts`, `apps/brain/src/brain.ts`, `apps/brain/test/decide.test.ts`, `apps/brain/test/dispatcher.test.ts`, `apps/brain/test/facts.test.ts`, `apps/brain/test/messages.test.ts`
+- **Test:** a desktop action with the facts that capability needs and a matching rule is safe; a missing needed fact is blocked; a skill that puts facts in its own arguments is refused; a sim action with no facts still follows the current rules; a body label cannot lower risk; observe from another body, another connection, a finished run or an unknown action is dropped; a flood of observe does not delay stop or a result.
 - **Depends on:** 0
 
 ### 5. Reviewed permit
-- **Goal:** add the Cedar permit for the note capabilities. Match package family, publisher and `Notepad.exe`. Do not put the versioned path in the policy. The control class is `RichEditD2DPT`. Any other package, publisher, program, window, type or class is blocked. `ask` stays refused. There is no `notepad-safe-list.json`.
+- **Goal:** add the Cedar permit for the note capabilities. Match package family, publisher and `Notepad.exe`. Do not put the versioned path in the policy. The control class is `RichEditD2DPT`. The window ID identifies the window. Any other package, publisher, program, window, type, name or class is blocked. `ask` stays refused. There is no `notepad-safe-list.json`.
 - **Files:** `apps/brain/policies/default.cedar`, `apps/brain/test/decide.test.ts`
-- **Test:** each approved tuple is safe; a changed package, publisher, class, type, program or window is blocked; an unnamed control is blocked; `desktop.unlisted` has no rule and is blocked.
+- **Test:** each approved tuple is safe; a changed package, publisher, class, type, name, program or window is blocked; an unnamed control is blocked; `desktop.unlisted` has no rule and is blocked.
 - **Depends on:** 4
 
 ### 6. Strict skill JSON
-- **Goal:** one Zod schema for the model reply. The system prompt holds the skill list. The user message holds the command. The name and text must both appear in what the user typed, ignoring case, spaces and punctuation at the ends. Otherwise the result is "not sure". Text is at most 2,000 characters. Control characters are refused. The brain never builds a path.
+- **Goal:** one Zod schema for the model reply. The system prompt holds the skill list. The user message holds the command. The name and text must match whole words, in order, in what the user typed. Either may come first. They must come from different parts of it, and neither may be the instruction itself. `"make a note"` alone is always "not sure". Text is at most 2,000 characters. Control characters are refused. The brain never builds a path.
 - **Files:** `apps/brain/src/skills/note-schema.ts`, `apps/brain/test/note-schema.test.ts`
 - **Test:** the groceries example parses; extra fields fail; `none` is accepted as unknown; the command is absent from the system prompt; a name or text missing from the typed command is "not sure"; over 2,000 characters fails; a control character fails.
 - **Depends on:** 1
 
 ### 7. Skill runner
-- **Goal:** the brain runs `make_note` as a sequence of dispatcher requests, one action per step. It sends only the name and text, plus approved facts from the body's `observe`. It never sends a raw `act` or a path. After save it requests `desktop.check_note`. A no, or a failed check, ends the run. He never retypes. After a stop, leave the unfinished note and say where it is.
+- **Goal:** the brain runs `make_note` as a sequence of dispatcher requests, one action per step. It sends only the name and text. The dispatcher adds approved facts from the body's `observe`. It never sends a raw `act` or a path. After `create_note` it waits up to 2 seconds for the `app` observe. After `open_note` it waits up to 2 seconds for the `window` observe. After save it requests `desktop.check_note`. A no, a missing observe, or a failed check ends the run. He never retypes. After a stop, leave the unfinished note and say where it is.
 - **Files:** `apps/brain/src/skills/make-note.ts`, `apps/brain/test/make-note.test.ts`, `apps/brain/src/brain.ts`
-- **Test:** with a fake body link, the steps are requested in order; facts used for Cedar come from `observe`, not from the skill; a refused step stops the rest; a check of no ends the run; a stop during the sequence sends no later step and reports the note path from the body; no request contains a path from the brain.
+- **Test:** with a fake body link, the steps are requested in order; facts used for Cedar come from `observe`, not from the skill; a refused step stops the rest; a check of no ends the run; a missing observe after 2 seconds ends the run; a result that arrives before the observe still works; a stop during the sequence sends no later step and reports the note path from the body; no request contains a path from the brain; type then save accepts a title that starts with `*` until save.
 - **Depends on:** 2, 4, 6
 
 ### 8. Desktop executor machine
@@ -346,21 +368,21 @@ Each task touches at most five files, except task 0, which is a move. `pnpm-lock
 - **Depends on:** 8
 
 ### 10. Cua Driver adapter and fake driver
-- **Goal:** one adapter starts Cua Driver 0.90.0 as its own process, bounded mode, telemetry off. Measure its start time. Start it while Notepad opens. The allowed list is fixed at launch. Prove that it refuses a second test Notepad window. A stop ends that process. Tests use a fake driver with the same interface. The adapter is imported only by the Windows body.
+- **Goal:** one adapter starts Cua Driver 0.90.0 as its own process, bounded mode, telemetry off. The adapter takes its one allowed window when it starts. Starting it without a window is an error. A stop ends that process. Tests use a fake driver with the same interface. The adapter is imported only by the Windows body. Batch 2 writes the real adapter and does not run it. Driver start time and the second-window proof wait for batch 3.
 - **Files:** `apps/desktop/src/driver.ts`, `apps/desktop/src/fake-driver.ts`, `apps/desktop/test/driver.test.ts`, `eslint.config.js`
-- **Test:** start time is recorded; a second test window is refused by the driver or, if the driver allows the program, by the body's own check; ending it marks it gone; a missing executable is a clear error; lint fails if any file outside the adapter imports it.
+- **Test:** starting without a window is an error; ending it marks it gone; a missing executable is a clear error; lint fails if any file outside the adapter imports it.
 - **Depends on:** 8
 
 ### 11. Body recheck, reader and check_note
-- **Goal:** one long-running reader supplies window facts. Stop never waits for it. No answer in 500 ms refuses the step. Just before acting, and before each group, the body compares the approved facts with the live window, package family, publisher, program folder, control type and control class. `desktop.check_note` compares the file and the window with the expected text, may re-read for up to 2 seconds, and returns only yes or no. If the note opens as a tab in an existing window, refuse and explain the Notepad setting.
-- **Files:** `apps/desktop/src/capabilities.ts`, `apps/desktop/src/executor.ts`, `apps/desktop/src/reader.ts`, `apps/desktop/test/executor.test.ts`, `apps/desktop/test/reader.test.ts`
-- **Test:** a matching editor is typed into; a changed window, type, class, package or publisher is refused; a slow reader refuses the step and does not delay stop; `check_note` returns yes or no and never the text; a tab in an existing window is refused; an expired action does not type; a stop ends the driver before the `stopped` result.
+- **Goal:** one long-running reader supplies window facts. Stop never waits for it. No answer in 500 ms refuses the step. Just before acting, and before each group, the body compares the approved facts with the live window ID, package family, publisher, program folder, control type and control class. The title is an extra check and may start with `*` until save. `desktop.check_note` compares the file and the window with the expected text, may re-read for up to 2 seconds, and returns only yes or no. If the note opens as a tab in an existing window, refuse and explain the Notepad setting. Batch 2 writes the real reader and tests only the fake reader.
+- **Files:** `apps/desktop/src/capabilities.ts`, `apps/desktop/src/executor.ts`, `apps/desktop/src/reader.ts`, `apps/desktop/src/fake-reader.ts`, `apps/desktop/test/executor.test.ts`, `apps/desktop/test/reader.test.ts`
+- **Test:** a matching editor is typed into; a changed window ID, type, class, package or publisher is refused; type then save succeeds when the title starts with `*` until save; a slow reader refuses the step and does not delay stop; `check_note` returns yes or no and never the text; a tab in an existing window is refused; an expired action does not type; a stop ends the driver before the `stopped` result.
 - **Depends on:** 5, 9, 10
 
 ### 12. Desktop body client
-- **Goal:** connect with the body-kit client. The body ID is `desktop`. Kind is `desktop`. After opening a window, send `observe` with the live facts.
-- **Files:** `apps/desktop/src/client.ts`, `apps/desktop/src/main.ts`, `apps/desktop/test/client.test.ts`
-- **Test:** refuses actions before the first clock measurement; refuses a lower brain number; stops itself before telling the brain; does not say `hello` until old work has ended; `observe` carries the facts the body saw.
+- **Goal:** connect with the body-kit client. The body ID is `desktop`. Kind is `desktop`. When `create_note` runs, send `observe` with sensor `app`. After opening a window, send `observe` with sensor `window`. Each observe carries the `actionId` of the action that caused it. Observe never delays stop or a result.
+- **Files:** `apps/desktop/src/client.ts`, `apps/desktop/src/main.ts`, `apps/desktop/test/client.test.ts`, `packages/body-kit/src/client.ts`, `packages/body-kit/src/outbox.ts`, `packages/body-kit/src/index.ts`, `packages/body-kit/test/outbox.test.ts`
+- **Test:** refuses actions before the first clock measurement; refuses a lower brain number; stops itself before telling the brain; does not say `hello` until old work has ended; `observe` carries the facts the body saw and the causing `actionId`; a flood of observe does not delay stop or a result.
 - **Depends on:** 0, 11
 
 ### 13. Brain command window
@@ -412,7 +434,7 @@ These stay outside npm, and nothing new is installed:
 These are settled.
 
 1. **Notes folder:** Windows body setting `NOTE_DIR`, default `%USERPROFILE%\Socket Test Notes`. The brain sends only the name and text.
-2. **Ollama:** existing 0.40.26 copy, start command above, `127.0.0.1` only. Load at brain startup. The 8 second limit starts after ready.
+2. **Ollama:** existing 0.40.26 copy, start command above, `127.0.0.1` only. Load at brain startup. The 8 second limit starts after ready. Keep the model loaded with `OLLAMA_KEEP_ALIVE=-1`. Unload it with `ollama stop` before a game.
 3. **JSON path:** OpenAI-compatible address.
 4. **Protocol:** leave `packages/protocol` unchanged. Facts travel in the existing `observe` message and in `act` args. Paths never travel from the brain.
 5. **Brain window:** the brain process console, when a real terminal is present. Two Esc presses within 500 ms stop him only while that window is active.
@@ -421,9 +443,12 @@ These are settled.
 8. **Unknown request:** say so and do nothing.
 9. **Who creates the file:** the Windows body, as its own Cedar-checked action.
 10. **Evals:** the 20 varied runs stay out of `pnpm test`.
-11. **Cedar facts:** package family, publisher, program, window, control type, control class and effect, supplied by the body.
+11. **Cedar facts:** package family, publisher, program, window, control type, control name and control class, supplied by the body. Effect comes from a fixed table in the brain.
 12. **Control class:** `RichEditD2DPT`.
 13. **After a stop:** keep the model loaded. Leave the unfinished note and say where it is.
 14. **Timing marks:** model under 2 seconds after ready, permission checks under 50 ms, typing and verify under 1 second for the groceries example, including the command right after a stop.
 15. **Windows body:** `apps/desktop`, as PLAN.md says.
-16. **Not sure:** if the name or text was not in what the user typed, say so and do nothing.
+16. **Not sure:** if the name or text was not in what the user typed as whole words, in order, from different parts, or if either is the instruction itself, or if the command is only `make a note`, say so and do nothing.
+17. **Observe binding:** the body sends `actionId`, not a run ID. The brain accepts observe only for that action on this body, this connection, in a still-active run.
+18. **Window identity:** the window ID identifies the window. The title is an extra check and may start with `*` while unsaved.
+19. **Driver window:** the adapter takes its one allowed window at start. Starting without a window is an error.
