@@ -17,6 +17,7 @@ import { openDataFolder, type DataFolder } from './data-folder.ts';
 import { createEventBus, type EventBus, type EventHandler } from './events/bus.ts';
 import type { BrainEventName } from './events/events.ts';
 import { openActionLog, type ActionLog } from './log/action-log.ts';
+import { createFactStore } from './facts.ts';
 import { loadPolicy } from './policy/cedar.ts';
 import { startBodyServer, type BodyServer, type ServerTimers, type TimerHandle } from './server/server.ts';
 
@@ -52,6 +53,7 @@ export type Brain = {
   stop(notice?: StopNotice): void;
   subscribe<Name extends BrainEventName>(name: Name, handler: EventHandler<Name>): () => void;
   close(): Promise<CloseReport>;
+  facts: ReturnType<typeof createFactStore>;
 };
 
 const systemTimers: BrainTimers = {
@@ -176,6 +178,7 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
       },
     });
     const runs = createRuns();
+    const facts = createFactStore({ runs, now: () => clock.now() });
     const bodies: BodyLink = {
       lookup(bodyId) {
         return server?.lookup(bodyId);
@@ -197,6 +200,7 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
       runs,
       policy,
       bodies,
+      facts,
       onError: report,
     });
 
@@ -229,6 +233,9 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
       },
       onDisconnect(bodyId) {
         live.onDisconnect(bodyId);
+      },
+      onObserve(bodyId, connectionId, sensor, data) {
+        facts.accept({ bodyId, connectionId, sensor, data });
       },
     });
 
@@ -358,6 +365,7 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
         if (!bus) return () => {};
         return bus.subscribe(name, handler);
       },
+      facts,
       close() {
         if (closePromise) return closePromise;
         closing = true;

@@ -85,6 +85,103 @@ describe('default.cedar', () => {
   });
 });
 
+describe('desktop facts', () => {
+  const desktop = {
+    bodyId: 'desktop',
+    bodyKind: 'desktop',
+    capability: 'desktop.create_note',
+    declaredRisk: 'safe',
+  } as const;
+
+  it('allows a desktop action when the needed facts and a matching rule are present', () => {
+    const policy = loadPolicy(
+      tempPolicy(`
+permit(principal, action == Action::"desktop.create_note", resource)
+when { context.bodyKind == "desktop" && context.effect == "create" };
+`),
+    );
+    expectDecision(
+      decide(policy, {
+        ...desktop,
+        facts: { effect: 'create' },
+      }),
+      'safe',
+    );
+  });
+
+  it('blocks a desktop action when a needed fact is missing', () => {
+    expectDecision(decide(loadDefault(), desktop), 'blocked');
+    expectDecision(
+      decide(loadDefault(), {
+        ...desktop,
+        capability: 'desktop.open_note',
+        facts: { effect: 'open' },
+      }),
+      'blocked',
+    );
+  });
+
+  it('never lets a body label lower risk', () => {
+    const policy = loadPolicy(
+      tempPolicy(`
+permit(principal, action == Action::"desktop.type_note", resource)
+when { context.bodyKind == "desktop" && context.approved };
+`),
+    );
+    expectDecision(
+      decide(policy, {
+        bodyId: 'desktop',
+        bodyKind: 'desktop',
+        capability: 'desktop.type_note',
+        declaredRisk: 'safe',
+        facts: {
+          effect: 'type',
+          packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
+          publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+          program: 'Notepad.exe',
+          window: 'win-1',
+          windowClass: 'Notepad',
+          windowTitle: 'groceries.txt - Notepad',
+          controlType: 'ControlType.Document',
+          controlName: 'Text editor',
+          controlClass: 'RichEditD2DPT',
+        },
+      }),
+      'ask',
+    );
+  });
+
+  it('raises risk when a body label looks dangerous', () => {
+    const policy = loadPolicy(
+      tempPolicy(`
+permit(principal, action == Action::"desktop.type_note", resource)
+when { context.bodyKind == "desktop" };
+`),
+    );
+    expectDecision(
+      decide(policy, {
+        bodyId: 'desktop',
+        bodyKind: 'desktop',
+        capability: 'desktop.type_note',
+        declaredRisk: 'safe',
+        facts: {
+          effect: 'type',
+          packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
+          publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+          program: 'Notepad.exe',
+          window: 'win-1',
+          windowClass: 'Notepad',
+          windowTitle: 'groceries.txt - Notepad',
+          controlType: 'ControlType.Document',
+          controlName: 'Delete',
+          controlClass: 'RichEditD2DPT',
+        },
+      }),
+      'ask',
+    );
+  });
+});
+
 describe('policy answer and declared risk', () => {
   const answers = ['safe', 'ask', 'blocked'] as const;
 

@@ -134,8 +134,8 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
   const sent: Array<{ bodyId: string; message: Act }> = [];
   const bodies = new Map<string, FakeBody>();
   for (const body of options?.bodies ?? [
-    { bodyId: 'sim-1', kind: 'sim', capabilities: [ECHO, WAIT, SEND, UNLISTED], canTakeActions: true },
-    { bodyId: 'sim-2', kind: 'sim', capabilities: [ECHO], canTakeActions: true },
+    { bodyId: 'sim-1', kind: 'sim', capabilities: [ECHO, WAIT, SEND, UNLISTED], canTakeActions: true, connectionId: 1 },
+    { bodyId: 'sim-2', kind: 'sim', capabilities: [ECHO], canTakeActions: true, connectionId: 2 },
   ]) {
     bodies.set(body.bodyId, { ...body, capabilities: [...body.capabilities] });
   }
@@ -147,7 +147,12 @@ function harness(options?: { bodies?: FakeBody[]; onError?: (error: unknown) => 
     lookup(bodyId) {
       const body = bodies.get(bodyId);
       if (!body) return undefined;
-      return { kind: body.kind, capabilities: body.capabilities, canTakeActions: body.canTakeActions };
+      return {
+        kind: body.kind,
+        capabilities: body.capabilities,
+        canTakeActions: body.canTakeActions,
+        ...(body.connectionId !== undefined ? { connectionId: body.connectionId } : {}),
+      };
     },
     sendAct(bodyId, message) {
       return sendImpl(bodyId, message);
@@ -672,6 +677,34 @@ describe('bus and errors', () => {
     const pending = request(h);
     finishOk(h, pending.actionId);
     await expect(pending.outcome).resolves.toMatchObject({ outcome: 'succeeded' });
+  });
+
+  it('refuses a skill that puts facts in its own arguments', async () => {
+    const h = harness({
+      bodies: [
+        {
+          bodyId: 'desktop',
+          kind: 'desktop',
+          capabilities: [
+            capability('desktop.create_note', 'safe', {
+              type: 'object',
+              properties: { name: { type: 'string' }, effect: { type: 'string' } },
+              required: ['name'],
+              additionalProperties: false,
+            }),
+          ],
+          canTakeActions: true,
+          connectionId: 1,
+        },
+      ],
+    });
+    const pending = request(h, {
+      bodyId: 'desktop',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+    });
+    await expect(pending.outcome).resolves.toMatchObject({ outcome: 'refused', code: 'facts_in_args' });
+    expect(h.sent).toEqual([]);
   });
 
   it('does not let a throwing onError affect an action', async () => {

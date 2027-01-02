@@ -729,6 +729,28 @@ describe('progress, observe and invalid messages', () => {
     expect(harness!.results).toEqual([]);
   });
 
+  it('does not let a flood of observe delay stop or a result', async () => {
+    await startHarness();
+    const socket = await connectClient(harness!.url());
+    await openBody(socket);
+    await sendActAndReceive(socket, 'body-1', 'act-1');
+    for (let index = 0; index < 40; index += 1) {
+      socket.send(
+        JSON.stringify({
+          t: 'observe',
+          sensor: 'window',
+          at: harness!.clock.now(),
+          data: { actionId: 'act-1', window: `win-${index}` },
+        }),
+      );
+    }
+    socket.send(JSON.stringify({ t: 'result', actionId: 'act-1', ok: true }));
+    socket.send(JSON.stringify({ t: 'user_stop', source: 'key' }));
+    await waitFor(() => harness!.results.length === 1, 'result during observe flood');
+    await waitFor(() => harness!.stops.length === 1, 'stop during observe flood');
+    expect(JSON.stringify(harness!.log.entries())).not.toContain('win-0');
+  });
+
   it('logs invalid messages with body, paths and size, never content', async () => {
     await startHarness();
     const socket = await connectClient(harness!.url());

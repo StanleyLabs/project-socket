@@ -13,6 +13,7 @@ export type CedarRequest = {
   bodyKind: string;
   capability: string;
   approved: boolean;
+  facts?: Record<string, string>;
 };
 
 /** Tests inject a fake authorizer. Production uses Cedar. */
@@ -58,7 +59,7 @@ function cedarAuthorize(request: CedarRequest): unknown {
     principal: { type: 'Agent', id: 'agent' },
     action: { type: 'Action', id: request.capability },
     resource: { type: 'Body', id: request.bodyId },
-    context: { approved: request.approved, bodyKind: request.bodyKind },
+    context: { approved: request.approved, bodyKind: request.bodyKind, ...(request.facts ?? {}) },
     policies: { staticPolicies: request.policies },
     entities: [],
   });
@@ -155,7 +156,7 @@ export function loadPolicy(filePath: string, options: LoadPolicyOptions = {}): L
 /** Asks Cedar once. Any error, unexpected answer or load failure is blocked. */
 export function askCedar(
   policy: LoadedPolicy,
-  request: { bodyId: string; bodyKind: string; capability: string; approved: boolean },
+  request: { bodyId: string; bodyKind: string; capability: string; approved: boolean; facts?: Record<string, string> },
 ): CedarAsk {
   if (policy.loadError !== null || policy.policies === null) {
     return blocked(policy.loadError ?? 'policy file missing');
@@ -168,6 +169,7 @@ export function askCedar(
         bodyKind: request.bodyKind,
         capability: request.capability,
         approved: request.approved,
+        ...(request.facts !== undefined ? { facts: request.facts } : {}),
       }),
     );
   } catch (error) {

@@ -76,6 +76,7 @@ export type BodyServerOptions = {
   onResult: (bodyId: string, message: ResultMessage, wasOpen: boolean) => void;
   onHeld: (bodyId: string) => void;
   onDisconnect: (bodyId: string, openActionIds: string[]) => void;
+  onObserve?: (bodyId: string, connectionId: number, sensor: string, data: unknown) => void;
 };
 
 type IncomingMessage = {
@@ -647,7 +648,15 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       }
       return;
     }
-    if (message.t === 'observe') return;
+    if (message.t === 'observe') {
+      const bodyId = connection.record.bodyId;
+      if (!bodyId) return;
+      try {
+        options.onObserve?.(bodyId, connection.record.connectionId, message.sensor, message.data);
+      } catch (error) {
+        report(error);
+      }
+    }
   };
 
   const handleStop = (connection: LiveConnection, decoded: ReturnType<typeof decodeBodyToBrain>) => {
@@ -751,6 +760,18 @@ export async function startBodyServer(options: BodyServerOptions): Promise<BodyS
       if (isUserStop(decoded)) {
         try {
           handleStop(connection, decoded);
+        } catch (error) {
+          report(error);
+        }
+        return;
+      }
+      if (
+        decoded.ok &&
+        connection.helloAccepted &&
+        (decoded.message.t === 'result' || decoded.message.t === 'observe')
+      ) {
+        try {
+          handleLaterMessage(connection, { data, isBinary, text, decoded });
         } catch (error) {
           report(error);
         }

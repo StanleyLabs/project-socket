@@ -1,6 +1,7 @@
 // The one permission check. Cedar only allows or denies; this layer turns two
 // answers into safe, ask or blocked, then raises that to the body's declared risk.
 import type { Risk } from 'protocol';
+import { labelRaisesRisk, missingFact, type Facts } from '../facts.ts';
 import { askCedar, type LoadedPolicy } from './cedar.ts';
 
 export type DecideInput = {
@@ -8,6 +9,7 @@ export type DecideInput = {
   bodyKind: string;
   capability: string;
   declaredRisk: string;
+  facts?: Facts;
 };
 
 export type Decision = {
@@ -53,10 +55,18 @@ export function decide(policy: LoadedPolicy, input: DecideInput): Decision {
     return { risk: 'blocked', reason: 'unknown declared risk' };
   }
 
+  if (missingFact(input.capability, input.facts)) {
+    return { risk: 'blocked', reason: 'missing needed fact' };
+  }
+  if (input.facts?.controlName !== undefined && input.facts.controlName.trim() === '') {
+    return { risk: 'blocked', reason: 'unnamed control' };
+  }
+
   const request = {
     bodyId: input.bodyId,
     bodyKind: input.bodyKind,
     capability: input.capability,
+    ...(input.facts !== undefined ? { facts: compactFacts(input.facts) } : {}),
   };
   const withoutApproval = askCedar(policy, { ...request, approved: false });
   if (withoutApproval.result === 'blocked') {
@@ -67,5 +77,17 @@ export function decide(policy: LoadedPolicy, input: DecideInput): Decision {
     return { risk: 'blocked', reason: withApproval.reason };
   }
 
-  return raiseToDeclared(fromCedar(withoutApproval.result, withApproval.result), input.declaredRisk);
+  const decided = raiseToDeclared(fromCedar(withoutApproval.result, withApproval.result), input.declaredRisk);
+  if (decided.risk === 'safe' && labelRaisesRisk(input.facts)) {
+    return { risk: 'ask', reason: 'body label raised risk' };
+  }
+  return decided;
+}
+
+function compactFacts(facts: Facts): Record<string, string> {
+  const compact: Record<string, string> = {};
+  for (const [key, value] of Object.entries(facts)) {
+    if (typeof value === 'string') compact[key] = value;
+  }
+  return compact;
 }

@@ -7,6 +7,7 @@ import type { EventBus } from '../events/bus.ts';
 import { ActionLogError, type NewLogEntry } from '../log/action-log.ts';
 import { decide } from '../policy/decide.ts';
 import type { LoadedPolicy } from '../policy/cedar.ts';
+import { createFactStore, skillPutsFacts, type FactStore } from '../facts.ts';
 import {
   actionState,
   startAction,
@@ -39,6 +40,7 @@ export type BodyLookup = {
   kind: string;
   capabilities: Capability[];
   canTakeActions: boolean;
+  connectionId?: number;
 };
 
 export type BodyLink = {
@@ -79,6 +81,7 @@ export type DispatcherOptions = {
   runs: Runs;
   policy: LoadedPolicy;
   bodies: BodyLink;
+  facts?: FactStore;
   onError: (error: unknown) => void;
 };
 
@@ -91,6 +94,7 @@ export type Dispatcher = {
   onDisconnect(bodyId: string): void;
   flush(): void;
   waitingCount(): number;
+  facts(): FactStore;
 };
 
 type LiveAction = {
@@ -168,6 +172,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
   let blocked = false;
   const stopLogTimes: number[] = [];
   let stopLogSkipped = 0;
+  const facts = options.facts ?? createFactStore({ runs: options.runs, now: () => options.clock.now() });
 
   const report = (error: unknown) => {
     try {
@@ -543,12 +548,19 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       if (!schema) return refuse(action, 'internal_error');
       const checked = checkArgs(schema, json.args);
       if (!checked.ok) return refuse(action, 'bad_arguments', checked.detail);
+      if (skillPutsFacts(checked.args)) return refuse(action, 'facts_in_args');
+
+      const approved = facts.factsFor(bodyId, runId, capability);
+      const actArgs =
+        approved === undefined
+          ? checked.args
+          : { ...(checked.args as Record<string, unknown>), ...approved };
 
       const act: Act = {
         t: 'act',
         actionId,
         capability,
-        args: json.args,
+        args: actArgs,
         expiresAt,
       };
       if (utf8Size(JSON.stringify(act)) > MAX_MESSAGE_BYTES) return refuse(action, 'too_large');
@@ -558,6 +570,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
         bodyKind: body.kind,
         capability,
         declaredRisk: declared.risk,
+        ...(approved !== undefined ? { facts: approved } : {}),
       });
       if (decision.risk === 'ask') return refuse(action, 'needs_approval', decision.reason);
       if (decision.risk === 'blocked') return refuse(action, 'no_policy', decision.reason);
@@ -581,7 +594,7 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
           bodyId: action.logBodyId,
           runId: action.logRunId,
           capability: action.logCapability,
-          args: json.args,
+          args: actArgs,
         },
         (seq) => {
           publish('actionSent', {
@@ -607,6 +620,12 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 
       apply(action, { type: 'logSaved' });
       open.set(actionId, action);
+      facts.rememberAction({
+        actionId,
+        bodyId,
+        runId,
+        connectionId: body.connectionId ?? 0,
+      });
 
       let sendResult: 'sent' | 'not_sent' | 'unknown' = 'unknown';
       try {
@@ -773,6 +792,11 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       const requestedBy = notice?.requestedBy ?? undefined;
       try {
         options.runs.endAll();
+      } catch (error) {
+        report(error);
+      }
+      try {
+        facts.clearAll();
       } catch (error) {
         report(error);
       }
@@ -950,6 +974,11 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       }
       retireUnknown(bodyId);
       try {
+        facts.clearBody(bodyId);
+      } catch (error) {
+        report(error);
+      }
+      try {
         options.runs.clearBody(bodyId);
       } catch (error) {
         report(error);
@@ -962,5 +991,5 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
 
   const waitingCount = () => unsaved.length + (logUnavailableSkips > 0 ? 1 : 0) + (dropped > 0 ? 1 : 0);
 
-  return { request, onResult, onHeld, stop, checkOverdue, onDisconnect, flush, waitingCount };
+  return { request, onResult, onHeld, stop, checkOverdue, onDisconnect, flush, waitingCount, facts: () => facts };
 }

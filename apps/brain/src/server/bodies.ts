@@ -109,6 +109,7 @@ export function bodyLookup(record: BodyRecord):
       kind: BodyHello['kind'];
       capabilities: Capability[];
       canTakeActions: boolean;
+      connectionId: number;
     }
   | undefined {
   if (!record.hello || record.closed) return undefined;
@@ -116,5 +117,6 @@ export function bodyLookup(record: BodyRecord):
     kind: record.hello.kind,
     capabilities: record.hello.capabilities,
     canTakeActions: canSend(record.snapshot),
+    connectionId: record.connectionId,
   };
 }
