@@ -7,7 +7,7 @@ todos:
     status: completed
   - id: t02-workspace
     content: "Task 2: Update tools, then workspace, typecheck, lint and test commands"
-    status: pending
+    status: completed
   - id: t03-license-ci
     content: "Task 3: License and CI"
     status: completed
@@ -256,7 +256,7 @@ Skip whatever is already done.
 - **Test:** none, docs only. Show the diff.
 - **Depends on:** nothing
 
-### 2. Workspace and checks
+### 2. Workspace and checks (done)
 - **Goal:** `pnpm typecheck`, `pnpm lint` and `pnpm test` work, with Node and pnpm versions pinned. Lint enforces:
   - `ws`, Cedar, `node:sqlite` and `node:events` are each imported only in their own adapter; the data folder lock and the action log are the two places for `node:sqlite`
   - `xstate` is imported only in `*.machine.ts` and `*.machine.test.ts`

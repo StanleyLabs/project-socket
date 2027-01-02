@@ -106,6 +106,10 @@ brain -- speech, no actions -------> wrapper --> Pipecat
 | PC apps | [Cua Driver](https://github.com/trycua/cua) 0.90.0 | MIT | Prompts for almost nothing by default, and sends usage statistics until you turn them off |
 | Browser | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Apache 2.0 | Its allowed-sites list is not a security boundary, so check sites in Cedar |
 | Voice | Pipecat, faster-whisper, Kokoro, openWakeWord | See each project | Train your own wake word |
+| Screens | [React](https://github.com/facebook/react) 19 | MIT | One set of screens in `packages/ui`, shared by the web app and the desktop app |
+| Screen build | [Vite](https://github.com/vitejs/vite) | MIT | Builds `packages/ui`. Pin the exact version when it is added |
+| Screen style | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) 4 | MIT | Load fonts and icons from our own files, never from the internet |
+| Screen components | [Wingo UI](https://github.com/wingo-ui/wingo-ui) free items | MIT | Copy source into `packages/ui`. Never use Pro items or unlocks. Keep the license notice |
 | Robot body, later | ROS 2, Gazebo, ros2\_control, Nav2 | See each project | Runs on Ubuntu 24.04. Keep it out of the brain |
 
 Cua Driver’s [platform page](https://cua.ai/docs/cua-driver/concepts/platform-support) lists Windows and Linux as supported, alongside Mac:
@@ -136,7 +140,7 @@ Turn on Cua Driver’s own “bounded” mode as a second lock behind Cedar, and
 
 ### What you build and what you connect
 
-The PC version (Phases 0–4) has 7 parts built from scratch and 12 connected open-source projects. Qdrant would make 13, and is added only if a recall test fails. The robot adds 3 more parts you build and 4 more connected projects.
+The PC version (Phases 0–4) has 8 parts built from scratch and 16 connected open-source projects. Qdrant would make 17, and is added only if a recall test fails. The robot adds 3 more parts you build and 4 more connected projects.
 
 | Built from scratch | What it does | First built in |
 | --- | --- | --- |
@@ -144,6 +148,7 @@ The PC version (Phases 0–4) has 7 parts built from scratch and 12 connected op
 | Brain core | Keeps the conversation going while a task runs | Phase 0 (server and action handling), Phase 1 (Talker), Phase 3 (Doer) |
 | Safety layer | Holds the permission rules, approval screen and stop controls | Phase 0 (permission check and stop), Phase 3 (full rules and approval screen) |
 | Face | Draws the pixel eyes and their six states | Phase 1 |
+| Shared screens | One set of screens for the web app and the desktop app | Phase 1 |
 | Desktop app | Shows the floating face, push-to-talk key and privacy mode | Phase 0.5 (a small control program with no window), Phase 2 (the app) |
 | Memory rules | Decide what he saves, recalls and forgets | Phase 4 |
 | Phone app | Web app for talking, approving, watching progress and stopping | Phase 1 |
@@ -157,6 +162,7 @@ The PC version (Phases 0–4) has 7 parts built from scratch and 12 connected op
 | State machines | XState |
 | Memory storage | SQLite |
 | App framework | Electron |
+| Screens | React 19, Vite, Tailwind CSS 4, Wingo UI free items |
 
 The robot is your own hardware design, with ROS 2 running its body:
 
@@ -301,9 +307,10 @@ project-socket/
   persona.yaml           name, personality, voice, face colors
   packages/protocol/     Zod schemas and types
   packages/face/         face state to 64x32 pixels, no dependencies
+  packages/ui/           shared screens for the web app and desktop app
   apps/brain/            Talker, Doer, memory, policy, model adapters
-  apps/web/              browser body: face and voice
-  apps/desktop/          Windows body: input first, then Electron overlay and screen
+  apps/web/              browser body: shared screens, face and voice
+  apps/desktop/          Windows body: input first, then Electron overlay, shared screens and screen
   services/voice/        Python: wake word, speech, turn-taking
   bodies/sim/            fake body for tests
   bodies/robot/          ROS 2 workspace: URDF, Gazebo world, behavior, bridge
@@ -338,6 +345,15 @@ type FaceState = {
 ```
 
 The model picks only the mood. Plain code handles blinks, drift and voice movement at 30 frames per second, so he looks alive even when the network is slow.
+
+## Screens
+
+The web app and the desktop app share one set of screens, in `packages/ui`: React 19, Vite, Tailwind CSS 4 and Wingo UI.
+
+- Wingo UI components are copied into `packages/ui` as source. Use only the free, MIT-licensed ones, because this repository is public. Never use Pro items or unlocks. Keep its license notice and list it in `THIRD_PARTY.md` when the first one is added.
+- Review each copied component like our own code, including any package it adds. Load fonts and icons from our own files, never from the internet.
+- `packages/face` stays free of dependencies. The Stop button is our own plain button: it acts on press, never waits for an animation, and nothing may cover it.
+- In Phase 1, first test a few components in the web app on your phone and in a bare Electron window. If they do not work well in both, stop and tell me.
 
 ## Voice
 
@@ -505,6 +521,8 @@ Each phase also starts with its “test first” line: a small, throwaway test o
 
 ### Phase 0: Skeleton
 
+**Done.**
+
 **Test first:** Cedar, Node’s built-in SQLite lock and Zod’s JSON Schema import all work on Windows x64, Linux ARM64 and macOS.
 
 **Build:** the repository, protocol package, brain server, event bus, state machines, permission check, action log and a fake body for tests.
@@ -541,9 +559,9 @@ There is no approval screen yet, so every step of the skill must be on a reviewe
 
 ### Phase 1: A face that talks
 
-**Test first:** send audio from your phone on mobile data to the voice service over WebRTC, and hear a reply. Check that echo cancellation works and that a device that is not paired is refused.
+**Test first:** copy a few free Wingo UI components into `packages/ui` and try them in the web app on your phone and in a bare Electron window. If they do not work well in both, stop and tell me. Then send audio from your phone on mobile data to the voice service over WebRTC, and hear a reply. Check that echo cancellation works and that a device that is not paired is refused.
 
-**Build:** the face package, the web app for PC and phone, text chat with a local model through one local model engine behind an adapter, Ollama unless the Phase 1 test picks another, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. From this phase on, a Mac can use the web app.
+**Build:** the face package, `packages/ui`, the web app for PC and phone, text chat with a local model through one local model engine behind an adapter, Ollama unless the Phase 1 test picks another, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. From this phase on, a Mac can use the web app.
 
 **Done when:**
 
