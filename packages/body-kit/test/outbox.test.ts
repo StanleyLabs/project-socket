@@ -128,6 +128,19 @@ describe('sim outbox', () => {
     expect(h.outbox.waitingProgress()).toEqual([progress('act-2', 'n-99')]);
   });
 
+  it('sends a result and a stop before a flood of observe', () => {
+    const h = harness();
+    for (let index = 0; index < 40; index += 1) {
+      h.outbox.enqueue({ t: 'observe', sensor: 'window', at: 1, data: { actionId: 'act-1', n: index } });
+    }
+    h.outbox.enqueue(result('act-1'));
+    h.outbox.enqueue(userStop());
+    h.outbox.flush();
+    expect(h.sent[0]).toEqual(userStop());
+    expect(h.sent[1]).toEqual(result('act-1'));
+    expect(h.sent.slice(2).every((message) => message.t === 'observe')).toBe(true);
+  });
+
   it('clears everything on disconnect and keeps nothing for the next connection', () => {
     const h = harness({ backedUp: true });
     h.outbox.enqueue(userStop());

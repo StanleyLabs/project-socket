@@ -87,6 +87,7 @@ export type BodyClientOptions = {
 
 export type BodyClient = {
   userStop(source: 'voice' | 'key' | 'mouse' | 'button'): void;
+  observe(sensor: string, data: unknown): void;
   dropConnection(): void;
   close(): Promise<void>;
 };
@@ -505,6 +506,9 @@ export function startBodyClient(options: BodyClientOptions): BodyClient {
   void connectWhenReady();
 
   return {
+    observe(sensor, data) {
+      enqueue({ t: 'observe', sensor, at: latestNow(), data });
+    },
     userStop(source) {
       stopExecutor();
       if (!welcomed) {

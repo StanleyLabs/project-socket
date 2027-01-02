@@ -18,6 +18,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
   const results: BodyToBrain[] = [];
   const pings: BodyToBrain[] = [];
   const rest: BodyToBrain[] = [];
+  const observe: BodyToBrain[] = [];
   const progress = new Map<string, BodyToBrain>();
 
   const clear = () => {
@@ -25,6 +26,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
     results.length = 0;
     pings.length = 0;
     rest.length = 0;
+    observe.length = 0;
     progress.clear();
   };
 
@@ -44,6 +46,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
       else if (message.t === 'result') results.push(message);
       else if (message.t === 'ping') pings.push(message);
       else if (message.t === 'progress') progress.set(message.actionId, message);
+      else if (message.t === 'observe') observe.push(message);
       else rest.push(message);
     },
     flush() {
@@ -57,6 +60,7 @@ export function createOutbox(options: OutboxOptions): Outbox {
       }
       if (!sendQueue(pings)) return;
       if (!sendQueue(rest)) return;
+      if (!sendQueue(observe)) return;
       if (options.backedUp()) return;
       for (const [actionId, message] of progress) {
         if (!options.send(message)) return;

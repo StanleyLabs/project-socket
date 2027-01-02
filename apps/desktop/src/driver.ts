@@ -183,9 +183,13 @@ class CuaDriver implements Driver {
   }
 }
 
+export function createCuaDriver(executable?: string): Driver {
+  return new CuaDriver(executablePath(executable));
+}
+
 export async function startCuaDriver(options: StartCuaDriverOptions = {}): Promise<Driver> {
   if (!options.window) throw new Error('Starting the driver without a window is an error.');
-  const driver = new CuaDriver(executablePath(options.executable));
+  const driver = createCuaDriver(options.executable);
   await driver.start(options.window);
   return driver;
 }

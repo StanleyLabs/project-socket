@@ -9,6 +9,7 @@ import {
 } from 'body-kit';
 import { readFileSync } from 'node:fs';
 import { checkDesktopArgs, findDesktopCapability } from './capabilities.ts';
+import { clearLeftovers, type LeftoverTools } from './crash-record.ts';
 import type { Driver } from './fake-driver.ts';
 import type { LiveFacts, Reader } from './fake-reader.ts';
 import { createNoteFile, notePath } from './note-path.ts';
@@ -65,6 +66,7 @@ export type ExecutorOptions = {
   createDriver?: () => Driver;
   lookupApp?: () => Promise<AppFacts>;
   openNote?: (file: string) => Promise<OpenedNote>;
+  leftoverTools?: LeftoverTools;
   onObserve?: (sensor: 'app' | 'window', data: Record<string, unknown>) => void;
   onResult: (result: ExecutorResult) => void;
   onReady?: () => void;
@@ -283,7 +285,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
   return {
     start() {
       if (closed) return;
-      void options.stateDir;
+      if (options.leftoverTools) clearLeftovers(options.stateDir, options.leftoverTools);
       options.onReady?.();
     },
     handleAct(act) {
