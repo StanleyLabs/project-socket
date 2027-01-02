@@ -20,7 +20,7 @@ import {
   transitionExecutor,
   type ExecutorEffect,
   type ExecutorSnapshot,
-} from './executor.machine.ts';
+} from 'body-kit';
 
 export const RECORD_NAME = 'running.json';
 const RECORD_TEMP = 'running.json-new';

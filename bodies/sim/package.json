@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "body-kit": "workspace:*",
     "protocol": "workspace:*",
-    "xstate": "5.33.5",
     "zod": "4.6.7"
   }
 }

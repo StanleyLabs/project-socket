@@ -11,7 +11,7 @@ import { startBrain, type Brain } from '../../../apps/brain/src/brain.ts';
 import { createBrainClock, type BrainClock } from '../../../apps/brain/src/clock.ts';
 import { ActionLogError, type ActionLog, type NewLogEntry } from '../../../apps/brain/src/log/action-log.ts';
 import type { BrainEventMap, BrainEventName } from '../../../apps/brain/src/events/events.ts';
-import { BRAIN_NUMBER_FILE } from '../src/brain-number.ts';
+import { BRAIN_NUMBER_FILE } from 'body-kit';
 import { SIM_CAPABILITIES } from '../src/capabilities.ts';
 import { startSimClient, type ClientSwitches, type SimClient } from '../src/client.ts';
 import { RECORD_NAME } from '../src/executor.ts';

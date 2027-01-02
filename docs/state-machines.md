@@ -155,7 +155,7 @@ back into the project.
 
 ## Sim executor
 
-Code: `bodies/sim/src/executor.machine.ts`
+Code: `packages/body-kit/src/executor.machine.ts`
 
 It tracks the fake body's work queue. One copy runs the actions for one
 connection. Its main job is to answer: which action is running, which are

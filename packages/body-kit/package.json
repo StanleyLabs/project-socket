@@ -1,0 +1,12 @@
+{
+  "name": "body-kit",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "protocol": "workspace:*",
+    "xstate": "5.33.5"
+  }
+}

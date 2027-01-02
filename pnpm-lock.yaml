@@ -228,12 +228,12 @@ importers:
 
   bodies/sim:
     dependencies:
+      body-kit:
+        specifier: workspace:*
+        version: link:../../packages/body-kit
       protocol:
         specifier: workspace:*
         version: link:../../packages/protocol
-      xstate:
-        specifier: 5.33.5
-        version: 5.33.5
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -246,6 +246,15 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/body-kit:
+    dependencies:
+      protocol:
+        specifier: workspace:*
+        version: link:../protocol
+      xstate:
+        specifier: 5.33.5
+        version: 5.33.5
 
   packages/protocol:
     dependencies:

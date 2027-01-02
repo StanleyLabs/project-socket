@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startBrain, type Brain } from '../../../apps/brain/src/brain.ts';
-import { BRAIN_NUMBER_FILE } from '../src/brain-number.ts';
+import { BRAIN_NUMBER_FILE } from 'body-kit';
 import { assertLocalBrainUrl, BACKED_UP_BYTES, startSimClient, type SimClient } from '../src/client.ts';
 
 const BODY_ID = 'sim-1';
