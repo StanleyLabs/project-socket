@@ -1,22 +1,23 @@
 // Fake window reader for tests. Same read and stop shape as the real reader.
 export type LiveFacts = {
-  pid: number;
-  window: string;
-  windowClass: string;
-  windowTitle: string;
-  controlType: string;
-  controlName: string;
-  controlClass: string;
-  packageFamily: string;
-  publisher: string;
-  program: string;
-  programPath: string;
-  text: string;
+  pid?: number;
+  window?: string;
+  windowClass?: string;
+  windowTitle?: string;
+  controlType?: string;
+  controlName?: string;
+  controlClass?: string;
+  packageFamily?: string;
+  publisher?: string;
+  program?: string;
+  programPath?: string;
+  text?: string;
   tab?: boolean;
 };
 
 export type Reader = {
   read(timeoutMs: number): Promise<LiveFacts>;
+  bind?(windowId: number): void;
   setFacts?(facts: LiveFacts): void;
   stop(): void;
 };
@@ -37,6 +38,9 @@ export function createFakeReader(options: { facts: LiveFacts; delayMs?: number; 
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       if (stopped) throw new Error('The reader is stopped.');
       return { ...facts };
+    },
+    bind() {
+      // The fake reader already knows its window.
     },
     setFacts(next) {
       facts = { ...next };

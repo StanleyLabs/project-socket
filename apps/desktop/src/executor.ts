@@ -49,9 +49,10 @@ export type WorkRunner = (input: {
 }) => Promise<WorkOutcome> | WorkOutcome;
 
 export type AppFacts = {
-  program: string;
-  packageFamily: string;
-  publisher: string;
+  program?: string;
+  packageFamily?: string;
+  publisher?: string;
+  path?: string;
 };
 
 export type OpenedNote = { pid: number; windowId: number } | { tab: true };
@@ -121,6 +122,7 @@ function titleOk(name: string, title: string, allowStar: boolean): boolean {
 }
 
 function programInPackage(live: LiveFacts): boolean {
+  if (!live.program || !live.programPath || !live.packageFamily) return false;
   const folder = live.programPath.toLowerCase();
   return (
     live.program === 'Notepad.exe' &&
@@ -130,7 +132,27 @@ function programInPackage(live: LiveFacts): boolean {
 }
 
 function sameFacts(approved: Record<string, unknown>, live: LiveFacts, keys: string[]): boolean {
-  return keys.every((key) => textOf(approved, key) === String(live[key as keyof LiveFacts] ?? ''));
+  return keys.every((key) => {
+    const value = live[key as keyof LiveFacts];
+    return typeof value === 'string' && value !== '' && textOf(approved, key) === value;
+  });
+}
+
+function presentFacts(live: LiveFacts, keys: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    const value = live[key as keyof LiveFacts];
+    if (typeof value === 'string' && value !== '') out[key] = value;
+  }
+  return out;
+}
+
+function presentApp(app: AppFacts): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (app.program) out['program'] = app.program;
+  if (app.packageFamily) out['packageFamily'] = app.packageFamily;
+  if (app.publisher) out['publisher'] = app.publisher;
+  return out;
 }
 
 export function noteGroups(text: string): string[] {
@@ -360,8 +382,17 @@ export function createExecutor(options: ExecutorOptions): Executor {
   return {
     start() {
       if (closed) return;
-      if (options.leftoverTools) clearLeftovers(options.stateDir, options.leftoverTools);
-      options.onReady?.();
+      if (!options.leftoverTools) {
+        options.onReady?.();
+        return;
+      }
+      void clearLeftovers(options.stateDir, options.leftoverTools)
+        .catch((error: unknown) => {
+          report(`Leftover cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          if (!closed) options.onReady?.();
+        });
     },
     handleAct(act) {
       if (closed) return;
@@ -439,7 +470,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       const app = options.lookupApp ? await raceHalt(options.lookupApp(), input.signal) : undefined;
       if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       if (!app) return { ok: false, code: 'error', detail: 'Notepad could not be found.' };
-      options.onObserve?.('app', { actionId: input.actionId, ...app });
+      options.onObserve?.('app', { actionId: input.actionId, ...presentApp(app) });
       return { ok: true, detail: file };
     }
 
@@ -455,6 +486,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
           detail: 'The note opened as a tab in an existing window. Turn off Notepad tabs in Settings.',
         };
       }
+      options.reader?.bind?.(opened.windowId);
       driver = options.createDriver?.();
       if (!driver) return { ok: false, code: 'error', detail: 'The driver is missing.' };
       const started = await raceHalt(
@@ -492,15 +524,17 @@ export function createExecutor(options: ExecutorOptions): Executor {
       }
       options.onObserve?.('window', {
         actionId: input.actionId,
-        program: live.program,
-        packageFamily: live.packageFamily,
-        publisher: live.publisher,
-        window: live.window,
-        windowClass: live.windowClass,
-        windowTitle: live.windowTitle,
-        controlType: live.controlType,
-        controlName: live.controlName,
-        controlClass: live.controlClass,
+        ...presentFacts(live, [
+          'program',
+          'packageFamily',
+          'publisher',
+          'window',
+          'windowClass',
+          'windowTitle',
+          'controlType',
+          'controlName',
+          'controlClass',
+        ]),
       });
       return { ok: true };
     }
@@ -513,7 +547,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
     }
     const allowStar = input.capability !== 'desktop.check_note';
-    if (!titleOk(name, live.windowTitle, allowStar)) {
+    if (!live.windowTitle || !titleOk(name, live.windowTitle, allowStar)) {
       return { ok: false, code: 'error', detail: 'The window title does not match the note.' };
     }
 
@@ -524,7 +558,12 @@ export function createExecutor(options: ExecutorOptions): Executor {
         const again = await readLive();
         if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
         if (!again) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
-        if (!sameFacts(args, again, needed) || !programInPackage(again) || !titleOk(name, again.windowTitle, true)) {
+        if (
+          !sameFacts(args, again, needed) ||
+          !programInPackage(again) ||
+          !again.windowTitle ||
+          !titleOk(name, again.windowTitle, true)
+        ) {
           return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
         }
         const typed = await raceHalt(

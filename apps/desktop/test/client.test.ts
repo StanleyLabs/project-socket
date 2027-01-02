@@ -9,6 +9,7 @@ import { BRAIN_NUMBER_FILE } from 'body-kit';
 import { startDesktopClient, type DesktopClient } from '../src/client.ts';
 import { createFakeDriver } from '../src/fake-driver.ts';
 import { createFakeReader, type LiveFacts } from '../src/fake-reader.ts';
+import { stopSharedWindowsHelper } from '../src/windows-helper.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const APP = {
@@ -61,6 +62,7 @@ afterEach(async () => {
   servers = [];
   for (const dir of temps) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   temps = [];
+  stopSharedWindowsHelper();
 });
 
 function tempDir(prefix = 'desktop-client-'): string {

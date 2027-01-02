@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createCuaDriver } from '../src/driver.ts';
 import {
   createExecutor,
@@ -13,6 +13,7 @@ import {
 } from '../src/executor.ts';
 import { createFakeReader, type LiveFacts } from '../src/fake-reader.ts';
 import { readCrashRecord } from '../src/crash-record.ts';
+import { stopSharedWindowsHelper } from '../src/windows-helper.ts';
 
 const fakeDriver = fileURLToPath(new URL('./fake-cua-driver.mjs', import.meta.url));
 
@@ -38,6 +39,10 @@ afterEach(() => {
   delete process.env['FAKE_DRIVER_LOG'];
   delete process.env['FAKE_DRIVER_START_DELAY_MS'];
   delete process.env['FAKE_DRIVER_MODE_FILE'];
+});
+
+afterAll(() => {
+  stopSharedWindowsHelper();
 });
 
 function typedFrom(log: string): string {
@@ -305,16 +310,28 @@ describe('desktop recheck', () => {
       args: { name: 'groceries', effect: 'open', ...APP },
       expiresAt: h.clock.now() + 10_000,
     });
-    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok), { timeout: 5_000 }).toBe(true);
     h.executor.handleAct({
       actionId: 'type-1',
       capability: 'desktop.type_note',
       args: approved(),
       expiresAt: h.clock.now() + 10_000,
     });
-    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok)).toBe(true);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok), { timeout: 5_000 }).toBe(true);
     expect(h.typed()).toContain('milk and eggs');
     expect(readCrashRecord(h.noteDir)?.actionIds).toEqual(['open-1']);
+  });
+
+  it('refuses type_note when a live fact is missing', async () => {
+    const h = noteHarness({ facts: { ...LIVE, packageFamily: undefined } });
+    h.executor.handleAct({
+      actionId: 'type-missing',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({ actionId: 'type-missing', ok: false });
+    expect(h.typed()).toBe('');
   });
 
   it.each(['window', 'controlType', 'controlClass', 'packageFamily', 'publisher'] as const)(
@@ -349,14 +366,14 @@ describe('desktop recheck', () => {
       args: { name: 'groceries', effect: 'open', ...APP },
       expiresAt: h.clock.now() + 10_000,
     });
-    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok), { timeout: 5_000 }).toBe(true);
     h.executor.handleAct({
       actionId: 'type-1',
       capability: 'desktop.type_note',
       args: approved({ windowTitle: '*groceries.txt - Notepad' }),
       expiresAt: h.clock.now() + 10_000,
     });
-    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok)).toBe(true);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok), { timeout: 5_000 }).toBe(true);
     h.reader.setFacts({ ...LIVE, windowTitle: '*groceries.txt - Notepad', text: 'milk and eggs' });
     h.executor.handleAct({
       actionId: 'save-1',

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { LeftoverTools, ProcessInfo } from './crash-record.ts';
+import { getWindowsHelper } from './windows-helper.ts';
 
 function linuxProcess(pid: number): ProcessInfo | undefined {
   try {
@@ -20,25 +21,31 @@ function linuxProcess(pid: number): ProcessInfo | undefined {
   }
 }
 
-function windowsProcess(pid: number): ProcessInfo | undefined {
+function darwinProcess(pid: number): ProcessInfo | undefined {
   try {
-    const output = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `$p = Get-Process -Id ${pid} -ErrorAction Stop; $start = [DateTimeOffset]::new($p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds(); Write-Output ($p.ProcessName + '.exe'); Write-Output $start; if ($p.Path) { Write-Output $p.Path }`,
-      ],
-      { encoding: 'utf8', timeout: 5_000, windowsHide: true },
-    );
-    const lines = output
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line !== '');
-    const startTime = Number(lines[1]);
-    const fromPath = lines[2] ? path.basename(lines[2]) : '';
-    const program = fromPath || lines[0] || '';
+    const output = execFileSync('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'comm='], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { ...process.env, LC_ALL: 'C' },
+    }).trim();
+    if (output === '') return undefined;
+    const match = output.match(/^(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d+)\s+(.+)$/);
+    if (!match) return undefined;
+    const startTime = Date.parse(match[1] ?? '');
+    const program = path.basename((match[2] ?? '').trim());
+    if (!Number.isFinite(startTime) || program === '') return undefined;
+    return { program, startTime };
+  } catch {
+    return undefined;
+  }
+}
+
+async function windowsProcess(pid: number): Promise<ProcessInfo | undefined> {
+  try {
+    const reply = await getWindowsHelper().ask('process', { pid }, 2_000);
+    if (reply['ok'] === false) return undefined;
+    const program = typeof reply['program'] === 'string' ? reply['program'] : '';
+    const startTime = typeof reply['startTime'] === 'number' ? reply['startTime'] : Number.NaN;
     if (program === '' || !Number.isInteger(startTime)) return undefined;
     return { program, startTime };
   } catch {
@@ -46,9 +53,11 @@ function windowsProcess(pid: number): ProcessInfo | undefined {
   }
 }
 
-export function readProcess(pid: number): ProcessInfo | undefined {
+export async function readProcess(pid: number): Promise<ProcessInfo | undefined> {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  return process.platform === 'win32' ? windowsProcess(pid) : linuxProcess(pid);
+  if (process.platform === 'win32') return windowsProcess(pid);
+  if (process.platform === 'darwin') return darwinProcess(pid);
+  return linuxProcess(pid);
 }
 
 export function endProcess(pid: number): void {

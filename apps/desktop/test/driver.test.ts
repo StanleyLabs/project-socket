@@ -2,9 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { startCuaDriver } from '../src/driver.ts';
 import { createFakeDriver } from '../src/fake-driver.ts';
+import { stopSharedWindowsHelper } from '../src/windows-helper.ts';
 
 const eslintConfig = fileURLToPath(new URL('../../../eslint.config.js', import.meta.url));
 const fakeDriver = fileURLToPath(new URL('./fake-cua-driver.mjs', import.meta.url));
@@ -30,6 +31,10 @@ afterEach(() => {
   delete process.env['FAKE_DRIVER_LOG'];
   delete process.env['FAKE_DRIVER_PID_FILE'];
   delete process.env['FAKE_DRIVER_START_DELAY_MS'];
+});
+
+afterAll(() => {
+  stopSharedWindowsHelper();
 });
 
 function tempDir(): string {

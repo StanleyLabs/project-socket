@@ -17,7 +17,7 @@ export type ProcessInfo = {
 };
 
 export type LeftoverTools = {
-  readProcess(pid: number): ProcessInfo | undefined;
+  readProcess(pid: number): ProcessInfo | undefined | Promise<ProcessInfo | undefined>;
   endProcess(pid: number): void;
 };
 
@@ -70,13 +70,13 @@ export function clearCrashRecord(stateDir: string): void {
   rmSync(recordFile(stateDir), { force: true });
 }
 
-export function clearLeftovers(stateDir: string, tools: LeftoverTools): void {
+export async function clearLeftovers(stateDir: string, tools: LeftoverTools): Promise<void> {
   const record = readCrashRecord(stateDir);
   if (!record) {
     clearCrashRecord(stateDir);
     return;
   }
-  const live = tools.readProcess(record.pid);
+  const live = await tools.readProcess(record.pid);
   if (live && live.program === record.program && live.startTime === record.startTime) {
     tools.endProcess(record.pid);
   }

@@ -4,12 +4,14 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearLeftovers, readCrashRecord, writeCrashRecord } from '../src/crash-record.ts';
 import { liveProcessTools, readProcess } from '../src/process-info.ts';
+import { stopSharedWindowsHelper } from '../src/windows-helper.ts';
 
 let temps: string[] = [];
 
 afterEach(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   temps = [];
+  stopSharedWindowsHelper();
 });
 
 function tempDir(): string {
@@ -39,7 +41,7 @@ describe('crash record', () => {
     });
   });
 
-  it('does not end a leftover whose start time differs', () => {
+  it('does not end a leftover whose start time differs', async () => {
     const dir = tempDir();
     writeCrashRecord(dir, {
       actionIds: ['act-1'],
@@ -48,7 +50,7 @@ describe('crash record', () => {
       startTime: 100,
     });
     const ended: number[] = [];
-    clearLeftovers(dir, {
+    await clearLeftovers(dir, {
       readProcess(pid) {
         return pid === 4242 ? { program: 'cua-driver.exe', startTime: 200 } : undefined;
       },
@@ -59,7 +61,7 @@ describe('crash record', () => {
     expect(ended).toEqual([]);
   });
 
-  it('ends leftovers that match and clears the record on start', () => {
+  it('ends leftovers that match and clears the record on start', async () => {
     const dir = tempDir();
     writeCrashRecord(dir, {
       actionIds: ['act-1'],
@@ -68,7 +70,7 @@ describe('crash record', () => {
       startTime: 100,
     });
     const ended: number[] = [];
-    clearLeftovers(dir, {
+    await clearLeftovers(dir, {
       readProcess(pid) {
         return pid === 4242 ? { program: 'cua-driver.exe', startTime: 100 } : undefined;
       },
@@ -80,10 +82,10 @@ describe('crash record', () => {
     expect(readCrashRecord(dir)).toBeUndefined();
   });
 
-  it('reads the current process with real lookup', () => {
-    const live = readProcess(process.pid);
+  it('reads the current process with real lookup', async () => {
+    const live = await readProcess(process.pid);
     expect(live?.program.toLowerCase()).toMatch(/node/);
     expect(live?.startTime).toEqual(expect.any(Number));
-    expect(liveProcessTools().readProcess(process.pid)?.program).toBe(live?.program);
+    expect((await liveProcessTools().readProcess(process.pid))?.program).toBe(live?.program);
   });
 });

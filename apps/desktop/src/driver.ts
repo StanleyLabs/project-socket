@@ -95,6 +95,7 @@ function isErrorResult(result: unknown): boolean {
 class CuaDriver implements Driver {
   private child: ChildProcess | undefined;
   private startedAt: number | undefined;
+  private programName = '';
   private window: AllowedWindow | undefined;
   private nextId = 1;
   private buffer = '';
@@ -132,8 +133,9 @@ class CuaDriver implements Driver {
       clientInfo: { name: 'socket-desktop', version: DRIVER_VERSION },
     });
     this.notify('notifications/initialized', {});
-    const live = child.pid !== undefined ? readProcess(child.pid) : undefined;
+    const live = child.pid !== undefined ? await readProcess(child.pid) : undefined;
     this.startedAt = live?.startTime;
+    this.programName = live?.program ?? path.basename(this.executable);
   }
 
   stop(): void {
@@ -178,8 +180,7 @@ class CuaDriver implements Driver {
   }
 
   program(): string {
-    const live = this.child?.pid !== undefined ? readProcess(this.child.pid) : undefined;
-    return live?.program ?? path.basename(this.executable);
+    return this.programName || path.basename(this.executable);
   }
 
   startTime(): number | undefined {
