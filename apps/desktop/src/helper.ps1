@@ -51,17 +51,17 @@ function Read-Window([int64]$windowId) {
   $hwnd = [IntPtr]$windowId
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw 'window missing' }
-  $procId = $root.Current.ProcessId
+  $procId = [int]$root.Current.ProcessId
   $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
   $programPath = ''
   $program = ''
   $startTime = $null
   if ($null -ne $proc) {
     if ($proc.Path) {
-      $programPath = $proc.Path
-      $program = [IO.Path]::GetFileName($proc.Path)
+      $programPath = [string]$proc.Path
+      $program = [string][IO.Path]::GetFileName($proc.Path)
     }
-    $startTime = [DateTimeOffset]::new($proc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $startTime = [int64][DateTimeOffset]::new($proc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
   }
   $pkg = Find-PackageForPath $programPath
   $edit = $root.FindFirst(
@@ -74,20 +74,20 @@ function Read-Window([int64]$windowId) {
   $controlName = $null
   $controlClass = $null
   if ($null -ne $edit) {
-    $controlType = $edit.Current.ControlType.ProgrammaticName
-    $controlName = $edit.Current.Name
-    $controlClass = $edit.Current.ClassName
-    try { $text = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $text = $edit.Current.Name }
+    $controlType = [string]$edit.Current.ControlType.ProgrammaticName
+    $controlName = [string]$edit.Current.Name
+    $controlClass = [string]$edit.Current.ClassName
+    try { $text = [string]$edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $text = [string]$edit.Current.Name }
   }
-  $tabs = Count-Tabs $root
+  $tabs = [int](Count-Tabs $root)
   $out = @{
     ok = $true
     pid = $procId
     window = [string]$windowId
-    tab = ($tabs -gt 1)
+    tab = [bool]($tabs -gt 1)
   }
-  if ($root.Current.ClassName) { $out.windowClass = $root.Current.ClassName }
-  if ($root.Current.Name) { $out.windowTitle = $root.Current.Name }
+  if ($root.Current.ClassName) { $out.windowClass = [string]$root.Current.ClassName }
+  if ($root.Current.Name) { $out.windowTitle = [string]$root.Current.Name }
   if ($null -ne $controlType -and $controlType -ne '') { $out.controlType = $controlType }
   if ($null -ne $controlName -and $controlName -ne '') { $out.controlName = $controlName }
   if ($null -ne $controlClass -and $controlClass -ne '') { $out.controlClass = $controlClass }
@@ -97,7 +97,7 @@ function Read-Window([int64]$windowId) {
   }
   if ($program -ne '') { $out.program = $program }
   if ($programPath -ne '') { $out.programPath = $programPath }
-  if ($null -ne $text) { $out.text = $text }
+  if ($null -ne $text) { $out.text = [string]$text }
   if ($null -ne $startTime) { $out.startTime = $startTime }
   return $out
 }
@@ -157,9 +157,9 @@ function Read-ProcessInfo([int]$procId) {
   $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
   if ($null -eq $proc) { return @{ ok = $false } }
   $out = @{ ok = $true }
-  if ($proc.Path) { $out.program = [IO.Path]::GetFileName($proc.Path) }
-  elseif ($proc.ProcessName) { $out.program = ($proc.ProcessName + '.exe') }
-  $out.startTime = [DateTimeOffset]::new($proc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+  if ($proc.Path) { $out.program = [string][IO.Path]::GetFileName($proc.Path) }
+  elseif ($proc.ProcessName) { $out.program = [string]($proc.ProcessName + '.exe') }
+  $out.startTime = [int64][DateTimeOffset]::new($proc.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
   return $out
 }
 
