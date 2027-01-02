@@ -334,6 +334,53 @@ describe('desktop recheck', () => {
     expect(h.typed()).toBe('');
   });
 
+  it('returns already_exists when the note file is already there', async () => {
+    const h = noteHarness();
+    writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'keep me');
+    h.executor.handleAct({
+      actionId: 'create-exists',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({
+      actionId: 'create-exists',
+      ok: false,
+      detail: 'already_exists',
+    });
+    expect(readFileSync(path.join(h.noteDir, 'groceries.txt'), 'utf8')).toBe('keep me');
+  });
+
+  it('returns name_not_allowed for an unsafe note name', async () => {
+    const h = noteHarness();
+    h.executor.handleAct({
+      actionId: 'create-bad',
+      capability: 'desktop.create_note',
+      args: { name: 'CON', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({
+      actionId: 'create-bad',
+      ok: false,
+      detail: 'name_not_allowed',
+    });
+  });
+
+  it('returns window_changed when the live window does not match', async () => {
+    const h = noteHarness({ facts: { ...LIVE, window: '99' } });
+    h.executor.handleAct({
+      actionId: 'type-changed',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({
+      actionId: 'type-changed',
+      ok: false,
+      detail: 'window_changed',
+    });
+  });
+
   it.each(['window', 'controlType', 'controlClass', 'packageFamily', 'publisher'] as const)(
     'refuses type_note when the live %s changed',
     async (key) => {

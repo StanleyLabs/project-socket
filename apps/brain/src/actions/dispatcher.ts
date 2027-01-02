@@ -905,7 +905,8 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       const heldIds: string[] = [];
       for (const bodyId of overdueBodies) {
         try {
-          options.runs.endOnBody(bodyId);
+          const ended = options.runs.endOnBody(bodyId);
+          for (const runId of ended) facts.forgetRun(runId);
         } catch (error) {
           report(error);
         }

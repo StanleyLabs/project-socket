@@ -350,6 +350,7 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
       },
       endRun(runId) {
         runs.end(runId);
+        facts.forgetRun(runId);
       },
       request(runId, bodyId, capability, args, expiresAt) {
         if (closing || closed) return refusedClosing();
@@ -374,6 +375,7 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
             startRun: () => runs.start(),
             endRun: (runId) => {
               runs.end(runId);
+              facts.forgetRun(runId);
             },
             request: (runId, bodyId, capability, args, expiresAt) => {
               if (closing || closed) return refusedClosing();

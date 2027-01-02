@@ -93,6 +93,42 @@ describe('fact store', () => {
     ).toBe(false);
   });
 
+  it('keeps an action after its result so a later observe still binds, then forgets it when the run ends', () => {
+    const runs = createRuns();
+    const store = createFactStore({ runs, now: () => 1_000 });
+    const runId = runs.start();
+    store.rememberAction({
+      actionId: 'act-create',
+      bodyId: 'desktop',
+      runId,
+      connectionId: 7,
+    });
+    runs.closeAction('act-create');
+    expect(
+      store.accept({
+        bodyId: 'desktop',
+        connectionId: 7,
+        sensor: 'app',
+        data: APP,
+      }),
+    ).toBe(true);
+    expect(store.factsFor('desktop', runId, 'desktop.open_note')).toMatchObject({
+      program: 'Notepad.exe',
+      effect: 'open',
+    });
+    store.forgetRun(runId);
+    runs.end(runId);
+    expect(store.actionRun('act-create')).toBeUndefined();
+    expect(
+      store.accept({
+        bodyId: 'desktop',
+        connectionId: 7,
+        sensor: 'app',
+        data: APP,
+      }),
+    ).toBe(false);
+  });
+
   it('clears facts on a new observe, reconnect or stop', () => {
     const runs = createRuns();
     const store = createFactStore({ runs, now: () => 1_000 });

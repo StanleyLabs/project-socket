@@ -465,7 +465,13 @@ export function createExecutor(options: ExecutorOptions): Executor {
     if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
 
     if (input.capability === 'desktop.create_note') {
-      const file = createNoteFile(noteDir, name);
+      let file: string;
+      try {
+        file = createNoteFile(noteDir, name);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        return { ok: false, code: 'error', detail: /exist/i.test(message) ? 'already_exists' : 'name_not_allowed' };
+      }
       if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       const app = options.lookupApp ? await raceHalt(options.lookupApp(), input.signal) : undefined;
       if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
@@ -475,7 +481,12 @@ export function createExecutor(options: ExecutorOptions): Executor {
     }
 
     if (input.capability === 'desktop.open_note') {
-      const file = notePath(noteDir, name);
+      let file: string;
+      try {
+        file = notePath(noteDir, name);
+      } catch {
+        return { ok: false, code: 'error', detail: 'name_not_allowed' };
+      }
       const opened = options.openNote ? await raceHalt(options.openNote(file), input.signal) : undefined;
       if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       if (!opened) return { ok: false, code: 'error', detail: 'The note could not be opened.' };
@@ -520,7 +531,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
         };
       }
       if (!sameFacts(args, live, ['program', 'packageFamily', 'publisher']) || !programInPackage(live)) {
-        return { ok: false, code: 'error', detail: 'The live Notepad facts do not match.' };
+        return { ok: false, code: 'error', detail: 'window_changed' };
       }
       options.onObserve?.('window', {
         actionId: input.actionId,
@@ -544,11 +555,11 @@ export function createExecutor(options: ExecutorOptions): Executor {
     if (!live) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
     const needed = ['window', 'controlType', 'controlClass', 'packageFamily', 'publisher', 'program'];
     if (!sameFacts(args, live, needed) || !programInPackage(live)) {
-      return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
+      return { ok: false, code: 'error', detail: 'window_changed' };
     }
     const allowStar = input.capability !== 'desktop.check_note';
     if (!live.windowTitle || !titleOk(name, live.windowTitle, allowStar)) {
-      return { ok: false, code: 'error', detail: 'The window title does not match the note.' };
+      return { ok: false, code: 'error', detail: 'window_changed' };
     }
 
     if (input.capability === 'desktop.type_note') {
@@ -564,7 +575,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
           !again.windowTitle ||
           !titleOk(name, again.windowTitle, true)
         ) {
-          return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
+          return { ok: false, code: 'error', detail: 'window_changed' };
         }
         const typed = await raceHalt(
           driver.runSteps([{ tool: 'type_text', args: { text: group } }]).then(() => true),

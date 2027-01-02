@@ -70,6 +70,7 @@ export type FactStore = {
   rememberAction(bind: ActionBind): void;
   accept(input: { bodyId: string; connectionId: number; sensor: string; data: unknown }): boolean;
   factsFor(bodyId: string, runId: string, capability: string): Facts | undefined;
+  forgetRun(runId: string): void;
   clearBody(bodyId: string): void;
   clearAll(): void;
   actionRun(actionId: string): string | undefined;
@@ -180,6 +181,14 @@ export function createFactStore(options: { runs: Runs; now: () => number }): Fac
       const stored = byBody.get(bodyId);
       if (!stored || stored.runId !== runId || !options.runs.isActive(runId)) return undefined;
       return { ...stored.facts, effect };
+    },
+    forgetRun(runId) {
+      for (const [actionId, bind] of actions) {
+        if (bind.runId === runId) actions.delete(actionId);
+      }
+      for (const [bodyId, stored] of byBody) {
+        if (stored.runId === runId) byBody.delete(bodyId);
+      }
     },
     clearBody(bodyId) {
       byBody.delete(bodyId);

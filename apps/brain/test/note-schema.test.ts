@@ -54,9 +54,66 @@ describe('note schema', () => {
     ).toEqual({
       ok: true,
       skill: 'make_note',
-      name: ' Groceries. ',
-      text: '"milk and eggs"',
+      name: 'groceries',
+      text: 'milk and eggs!',
     });
+  });
+
+  it('saves the exact typed words, keeping attached symbols', () => {
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'Budget', text: 'Pay $5 for C++' },
+        'make a note called Budget that says Pay $5 for C++.',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'Budget',
+      text: 'Pay $5 for C++',
+    });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'sale', text: '50%' },
+        'make a note called "sale" that says "50%".',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'sale',
+      text: '50%',
+    });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'code', text: 'C++' },
+        'make a note called code that says C++',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'code',
+      text: 'C++',
+    });
+  });
+
+  it('is not sure when the name or text is only filler', () => {
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'create a', text: 'milk and eggs' },
+        'make a note called create a that says milk and eggs',
+      ),
+    ).toEqual({ ok: false, reason: 'not_sure' });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'groceries', text: 'new note' },
+        'make a note called groceries that says new note',
+      ),
+    ).toEqual({ ok: false, reason: 'not_sure' });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'please', text: 'milk and eggs' },
+        'please make a note called please that says milk and eggs',
+      ),
+    ).toEqual({ ok: false, reason: 'not_sure' });
   });
 
   it('accepts the groceries command when the text comes first', () => {
