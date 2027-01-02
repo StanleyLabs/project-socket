@@ -77,6 +77,18 @@ function bodyPackageNames() {
     .filter((name) => typeof name === 'string');
 }
 
+function importsDriver(specifier, fromFile) {
+  let target;
+  if (specifier.startsWith('file:')) {
+    target = fileURLToPath(specifier);
+  } else if (specifier.startsWith('.') || path.isAbsolute(specifier)) {
+    target = path.resolve(path.dirname(fromFile), specifier);
+  } else {
+    return false;
+  }
+  return repoPath(target).toLowerCase() === 'apps/desktop/src/driver.ts';
+}
+
 function importsBody(specifier, fromFile, bodyPackages) {
   if (bodyPackages.some((name) => matchesModule(specifier, name))) return true;
   let target;
@@ -122,6 +134,7 @@ const importBoundaries = {
       restricted: "'{{specifier}}' may be imported only in {{where}}.",
       machine: "State machines must be pure and may not import '{{specifier}}'.",
       body: "The brain may not import from bodies/ ('{{specifier}}').",
+      driver: "The Cua Driver adapter may be imported only by the Windows body ('{{specifier}}').",
     },
   },
   create(context) {
@@ -142,6 +155,9 @@ const importBoundaries = {
       }
       if (inBrain && importsBody(specifier, context.filename, bodyPackages)) {
         context.report({ node, messageId: 'body', data: { specifier } });
+      }
+      if (importsDriver(specifier, context.filename) && !isInside(file.toLowerCase(), 'apps/desktop')) {
+        context.report({ node, messageId: 'driver', data: { specifier } });
       }
     }
 
