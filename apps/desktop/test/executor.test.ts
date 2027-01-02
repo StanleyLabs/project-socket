@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,6 +10,8 @@ import {
   type ExecutorTimers,
   type TimerHandle,
 } from '../src/executor.ts';
+import { createFakeDriver } from '../src/fake-driver.ts';
+import { createFakeReader, type LiveFacts } from '../src/fake-reader.ts';
 
 const START = 1_800_000_000_000;
 const executorSrc = fileURLToPath(new URL('../src/executor.ts', import.meta.url));
@@ -18,10 +21,13 @@ type FakeTimers = ExecutorTimers & {
 };
 
 let executors: Executor[] = [];
+let temps: string[] = [];
 
 afterEach(() => {
   for (const executor of executors) executor.close();
   executors = [];
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  temps = [];
 });
 
 function createFakeClock(start = START) {
@@ -165,3 +171,249 @@ describe('desktop executor', () => {
     await expect.poll(() => h.results).toContainEqual({ actionId: 'run-1', ok: false, code: 'expired' });
   });
 });
+
+const APP = {
+  program: 'Notepad.exe',
+  packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
+  publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+};
+
+const LIVE: LiveFacts = {
+  pid: 11,
+  window: '22',
+  windowClass: 'Notepad',
+  windowTitle: 'groceries.txt - Notepad',
+  controlType: 'ControlType.Document',
+  controlName: 'Text editor',
+  controlClass: 'RichEditD2DPT',
+  ...APP,
+  programPath: 'C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_8wekyb3d8bbwe\\Notepad\\Notepad.exe',
+  text: '',
+};
+
+function approved(extra: Record<string, string> = {}) {
+  return {
+    name: 'groceries',
+    text: 'milk and eggs',
+    effect: 'type',
+    window: '22',
+    windowClass: 'Notepad',
+    windowTitle: 'groceries.txt - Notepad',
+    controlType: 'ControlType.Document',
+    controlName: 'Text editor',
+    controlClass: 'RichEditD2DPT',
+    ...APP,
+    ...extra,
+  };
+}
+
+function noteHarness(options?: { facts?: LiveFacts; delayMs?: number; tab?: boolean }) {
+  const noteDir = mkdtempSync(path.join(tmpdir(), 'desktop-note-'));
+  temps.push(noteDir);
+  const clock = createFakeClock();
+  const timers = createFakeTimers();
+  const results: ExecutorResult[] = [];
+  const driver = createFakeDriver();
+  const reader = createFakeReader({
+    facts: options?.facts ?? LIVE,
+    ...(options?.delayMs !== undefined ? { delayMs: options.delayMs } : {}),
+    ...(options?.tab !== undefined ? { tab: options.tab } : {}),
+  });
+  const executor = createExecutor({
+    stateDir: noteDir,
+    noteDir,
+    now: clock.now,
+    timers,
+    reader,
+    createDriver: () => driver,
+    lookupApp: async () => APP,
+    openNote: async () =>
+      options?.tab
+        ? { tab: true }
+        : { pid: 11, windowId: 22 },
+    onResult(result) {
+      results.push(result);
+    },
+  });
+  executors.push(executor);
+  executor.start();
+  return { executor, clock, timers, results, driver, reader, noteDir };
+}
+
+describe('desktop recheck', () => {
+  it('types into a matching editor', async () => {
+    const h = noteHarness();
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'type-1',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok)).toBe(true);
+    expect(h.driver.typed()).toContain('milk and eggs');
+  });
+
+  it.each(['window', 'controlType', 'controlClass', 'packageFamily', 'publisher'] as const)(
+    'refuses type_note when the live %s changed',
+    async (key) => {
+      const h = noteHarness({
+        facts: { ...LIVE, [key]: key === 'window' ? '99' : 'changed' },
+      });
+      await h.driver.start({ pid: 11, windowId: 22 });
+      h.executor.handleAct({
+        actionId: 'type-bad',
+        capability: 'desktop.type_note',
+        args: approved(),
+        expiresAt: h.clock.now() + 10_000,
+      });
+      await expect.poll(() => h.results[0]).toMatchObject({ actionId: 'type-bad', ok: false });
+      expect(h.driver.typed()).toEqual([]);
+    },
+  );
+
+  it('types then saves when the title starts with * until save', async () => {
+    const h = noteHarness({ facts: { ...LIVE, windowTitle: '*groceries.txt - Notepad' } });
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'type-1',
+      capability: 'desktop.type_note',
+      args: approved({ windowTitle: '*groceries.txt - Notepad' }),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok)).toBe(true);
+    h.reader.setFacts({ ...LIVE, windowTitle: '*groceries.txt - Notepad', text: 'milk and eggs' });
+    h.executor.handleAct({
+      actionId: 'save-1',
+      capability: 'desktop.save_note',
+      args: (() => {
+        const args = approved({ effect: 'save', windowTitle: '*groceries.txt - Notepad' });
+        delete args.text;
+        return args;
+      })(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'save-1' && item.ok)).toBe(true);
+  });
+
+  it('refuses a slow reader without delaying stop', async () => {
+    const h = noteHarness({ delayMs: 800 });
+    await h.driver.start({ pid: 11, windowId: 22 });
+    const started = Date.now();
+    h.executor.handleAct({
+      actionId: 'type-slow',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    h.executor.stop();
+    expect(Date.now() - started).toBeLessThan(200);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'type-slow')).toBe(true);
+    expect(h.driver.typed()).toEqual([]);
+  });
+
+  it('returns only yes or no from check_note', async () => {
+    const h = noteHarness({ facts: { ...LIVE, text: 'milk and eggs' } });
+    writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
+    await h.driver.start({ pid: 11, windowId: 22 });
+    h.executor.handleAct({
+      actionId: 'check-1',
+      capability: 'desktop.check_note',
+      args: approved({ effect: 'check' }),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results[0]).toMatchObject({ actionId: 'check-1', ok: true, detail: 'yes' });
+    expect(JSON.stringify(h.results[0])).not.toContain('milk and eggs');
+  });
+
+  it('refuses a tab in an existing window', async () => {
+    const h = noteHarness({ tab: true });
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.find((item) => item.actionId === 'open-1')).toMatchObject({
+      ok: false,
+    });
+    expect(h.results.find((item) => item.actionId === 'open-1')?.detail ?? '').toMatch(/tab|setting/i);
+  });
+
+  it('does not type an expired action', async () => {
+    const h = noteHarness();
+    await h.driver.start({ pid: 11, windowId: 22 });
+    h.executor.handleAct({
+      actionId: 'type-late',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now(),
+    });
+    expect(h.results).toEqual([{ actionId: 'type-late', ok: false, code: 'expired' }]);
+    expect(h.driver.typed()).toEqual([]);
+  });
+
+  it('ends the driver before the stopped result', async () => {
+    const h = noteHarness({ delayMs: 300 });
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'type-1',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    h.executor.stop();
+    expect(h.driver.gone()).toBe(true);
+    await expect.poll(() => h.results.find((item) => item.actionId === 'type-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+  });
+});
+

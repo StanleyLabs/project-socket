@@ -7,6 +7,11 @@ import {
   type ExecutorEffect,
   type ExecutorSnapshot,
 } from 'body-kit';
+import { readFileSync } from 'node:fs';
+import { checkDesktopArgs, findDesktopCapability } from './capabilities.ts';
+import type { Driver } from './fake-driver.ts';
+import type { LiveFacts, Reader } from './fake-reader.ts';
+import { createNoteFile, notePath } from './note-path.ts';
 
 export type TimerHandle = number | object;
 
@@ -42,11 +47,25 @@ export type WorkRunner = (input: {
   signal: AbortSignal;
 }) => Promise<WorkOutcome> | WorkOutcome;
 
+export type AppFacts = {
+  program: string;
+  packageFamily: string;
+  publisher: string;
+};
+
+export type OpenedNote = { pid: number; windowId: number } | { tab: true };
+
 export type ExecutorOptions = {
   stateDir: string;
   now: () => number;
   timers: ExecutorTimers;
   runWork?: WorkRunner;
+  noteDir?: string;
+  reader?: Reader;
+  createDriver?: () => Driver;
+  lookupApp?: () => Promise<AppFacts>;
+  openNote?: (file: string) => Promise<OpenedNote>;
+  onObserve?: (sensor: 'app' | 'window', data: Record<string, unknown>) => void;
   onResult: (result: ExecutorResult) => void;
   onReady?: () => void;
   onProblem?: (message: string) => void;
@@ -82,11 +101,41 @@ function resultOf(
   };
 }
 
+const READ_MS = 500;
+const CHECK_MS = 2_000;
+
+function asRecord(args: unknown): Record<string, unknown> {
+  return args !== null && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+}
+
+function textOf(args: Record<string, unknown>, key: string): string {
+  return typeof args[key] === 'string' ? args[key] : '';
+}
+
+function titleOk(name: string, title: string, allowStar: boolean): boolean {
+  const plain = `${name}.txt - Notepad`;
+  return title === plain || (allowStar && title === `*${plain}`);
+}
+
+function programInPackage(live: LiveFacts): boolean {
+  const folder = live.programPath.toLowerCase();
+  return (
+    live.program === 'Notepad.exe' &&
+    folder.includes(live.packageFamily.toLowerCase()) &&
+    folder.endsWith('notepad.exe')
+  );
+}
+
+function sameFacts(approved: Record<string, unknown>, live: LiveFacts, keys: string[]): boolean {
+  return keys.every((key) => textOf(approved, key) === String(live[key as keyof LiveFacts] ?? ''));
+}
+
 export function createExecutor(options: ExecutorOptions): Executor {
   let snapshot: ExecutorSnapshot = startExecutor().snapshot;
   let timer: TimerHandle | undefined;
   let work: RunningWork | null = null;
   let closed = false;
+  let driver: Driver | undefined;
   const expires = new Map<string, number>();
   const stored = new Map<string, ExecutorResult>();
   const details = new Map<string, string>();
@@ -140,7 +189,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
     const current = work;
     if (!current) return;
     work = null;
-    if (ok && detail !== undefined) details.set(current.actionId, detail);
+    if (detail !== undefined) details.set(current.actionId, detail);
     send({
       type: 'workEnded',
       actionId: current.actionId,
@@ -161,7 +210,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
     }
     const abort = new AbortController();
     work = { actionId, capability, args, abort };
-    const runner = options.runWork ?? (() => ({ ok: true }));
+    const runner = options.runWork ?? ((input) => runNoteWork(input));
     void Promise.resolve()
       .then(() => runner({ actionId, capability, args, signal: abort.signal }))
       .then((outcome) => {
@@ -193,7 +242,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
             effect.actionId,
             effect.ok,
             effect.code as ExecutorResult['code'] | undefined,
-            effect.ok ? detail : undefined,
+            detail,
           ),
         );
       } else if (effect.type === 'ready') {
@@ -252,6 +301,18 @@ export function createExecutor(options: ExecutorOptions): Executor {
       ) {
         return;
       }
+      if (!options.runWork) {
+        const capability = findDesktopCapability(act.capability);
+        if (!capability) {
+          emitResult(resultOf(act.actionId, false, 'unsupported'));
+          return;
+        }
+        const checked = checkDesktopArgs(capability, act.args);
+        if (!checked.ok) {
+          emitResult(resultOf(act.actionId, false, 'invalid'));
+          return;
+        }
+      }
       pendingCapability.set(act.actionId, act.capability);
       pendingArgs.set(act.actionId, act.args);
       expires.set(act.actionId, act.expiresAt);
@@ -259,6 +320,16 @@ export function createExecutor(options: ExecutorOptions): Executor {
     },
     stop() {
       if (closed) return;
+      try {
+        driver?.stop();
+      } catch {
+        // Stop still continues if the driver is already gone.
+      }
+      try {
+        options.reader?.stop();
+      } catch {
+        // Stop never waits for the reader.
+      }
       send({ type: 'stop' });
     },
     disconnect() {
@@ -279,4 +350,117 @@ export function createExecutor(options: ExecutorOptions): Executor {
       return ids.size;
     },
   };
+
+  async function runNoteWork(input: {
+    actionId: string;
+    capability: string;
+    args: unknown;
+    signal: AbortSignal;
+  }): Promise<WorkOutcome> {
+    const args = asRecord(input.args);
+    const name = textOf(args, 'name');
+    const noteDir = options.noteDir;
+    if (!noteDir) return { ok: false, code: 'error', detail: 'NOTE_DIR is missing.' };
+
+    if (input.capability === 'desktop.create_note') {
+      const file = createNoteFile(noteDir, name);
+      const app = options.lookupApp ? await options.lookupApp() : undefined;
+      if (!app) return { ok: false, code: 'error', detail: 'Notepad could not be found.' };
+      options.onObserve?.('app', { actionId: input.actionId, ...app });
+      return { ok: true, detail: file };
+    }
+
+    if (input.capability === 'desktop.open_note') {
+      const file = notePath(noteDir, name);
+      const opened = options.openNote ? await options.openNote(file) : undefined;
+      if (!opened) return { ok: false, code: 'error', detail: 'The note could not be opened.' };
+      if ('tab' in opened) {
+        return {
+          ok: false,
+          code: 'error',
+          detail: 'The note opened as a tab in an existing window. Turn off Notepad tabs in Settings.',
+        };
+      }
+      driver = options.createDriver?.();
+      if (!driver) return { ok: false, code: 'error', detail: 'The driver is missing.' };
+      await driver.start({ pid: opened.pid, windowId: opened.windowId });
+      const live = await readLive();
+      if (!live) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
+      if (live.tab) {
+        return {
+          ok: false,
+          code: 'error',
+          detail: 'The note opened as a tab in an existing window. Turn off Notepad tabs in Settings.',
+        };
+      }
+      if (!sameFacts(args, live, ['program', 'packageFamily', 'publisher']) || !programInPackage(live)) {
+        return { ok: false, code: 'error', detail: 'The live Notepad facts do not match.' };
+      }
+      options.onObserve?.('window', {
+        actionId: input.actionId,
+        program: live.program,
+        packageFamily: live.packageFamily,
+        publisher: live.publisher,
+        window: live.window,
+        windowClass: live.windowClass,
+        windowTitle: live.windowTitle,
+        controlType: live.controlType,
+        controlName: live.controlName,
+        controlClass: live.controlClass,
+      });
+      return { ok: true };
+    }
+
+    const live = await readLive();
+    if (!live) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
+    if (input.signal.aborted) return { ok: false, code: 'stopped' };
+    const needed = ['window', 'controlType', 'controlClass', 'packageFamily', 'publisher', 'program'];
+    if (!sameFacts(args, live, needed) || !programInPackage(live)) {
+      return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
+    }
+    const allowStar = input.capability !== 'desktop.check_note';
+    if (!titleOk(name, live.windowTitle, allowStar)) {
+      return { ok: false, code: 'error', detail: 'The window title does not match the note.' };
+    }
+
+    if (input.capability === 'desktop.type_note') {
+      if (!driver || driver.gone()) return { ok: false, code: 'error', detail: 'The driver is not running.' };
+      await driver.typeText(textOf(args, 'text'));
+      return { ok: true };
+    }
+    if (input.capability === 'desktop.save_note') {
+      if (!driver || driver.gone()) return { ok: false, code: 'error', detail: 'The driver is not running.' };
+      await driver.pressKey('ctrl+s');
+      return { ok: true };
+    }
+    if (input.capability === 'desktop.check_note') {
+      const expected = textOf(args, 'text');
+      const deadline = Date.now() + CHECK_MS;
+      let current = live;
+      for (;;) {
+        let fileText = '';
+        try {
+          fileText = readFileSync(notePath(noteDir, name), 'utf8');
+        } catch {
+          fileText = '';
+        }
+        if (fileText === expected && current.text === expected) return { ok: true, detail: 'yes' };
+        if (Date.now() >= deadline) return { ok: true, detail: 'no' };
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const again = await readLive();
+        if (!again) return { ok: true, detail: 'no' };
+        current = again;
+      }
+    }
+    return { ok: false, code: 'unsupported' };
+  }
+
+  async function readLive(): Promise<LiveFacts | undefined> {
+    if (!options.reader) return undefined;
+    try {
+      return await options.reader.read(READ_MS);
+    } catch {
+      return undefined;
+    }
+  }
 }
