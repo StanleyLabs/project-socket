@@ -66,17 +66,30 @@ export function recordPath(stateDir: string): string {
   return path.join(stateDir, RECORD_NAME);
 }
 
+function watchAndPoll(dir: string, ping: () => void): () => void {
+  const watcher = watch(dir, () => {
+    ping();
+  });
+  const poll = setInterval(() => {
+    ping();
+  }, 20);
+  return () => {
+    clearInterval(poll);
+    watcher.close();
+  };
+}
+
 export async function waitForRecord(stateDir: string, actionId: string, ms = 10_000): Promise<void> {
   if (readRecord(stateDir)?.actionId === actionId) return;
   mkdirSync(stateDir, { recursive: true });
   const waiter = createWaiter();
-  const watcher = watch(stateDir, () => {
+  const stopWatch = watchAndPoll(stateDir, () => {
     waiter.ping();
   });
   try {
     await waiter.wait(() => readRecord(stateDir)?.actionId === actionId, `record ${actionId}`, ms);
   } finally {
-    watcher.close();
+    stopWatch();
   }
 }
 
@@ -271,11 +284,11 @@ export function startTestSim(options: {
   const waiter = createWaiter();
   const stateDir = options.stateDir ?? tempDir('sim-');
   mkdirSync(stateDir, { recursive: true });
-  const watcher = watch(stateDir, () => {
+  const stopWatch = watchAndPoll(stateDir, () => {
     waiter.ping();
   });
   cleanups.push(() => {
-    watcher.close();
+    stopWatch();
   });
   const client = startSimClient({
     url: options.url,
