@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -743,6 +743,49 @@ describe('main.ts', () => {
     proc.child.kill('SIGINT');
     const result = await proc.exited;
     expect(result.code).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('closes cleanly if a signal arrives during startup, without printing Listening', async () => {
+    const dir = tempDir('brain-sigint-start-');
+    const proc = spawnMain({ DATA_DIR: dir, PORT: '0' });
+    const started = Date.now();
+    while (Date.now() - started < 10_000) {
+      if (proc.stdout().includes('Listening on')) {
+        throw new Error(`Listening appeared before the startup signal: ${proc.stdout()}`);
+      }
+      if (existsSync(path.join(dir, 'lock.db'))) break;
+      if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
+        throw new Error(`The brain exited before startup could be signalled: ${proc.stderr()}`);
+      }
+      await sleep(1);
+    }
+    expect(existsSync(path.join(dir, 'lock.db'))).toBe(true);
+    expect(proc.stdout()).not.toMatch(/Listening on/);
+    proc.child.kill('SIGINT');
+    const result = await proc.exited;
+    expect(result.code).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(proc.stdout()).not.toMatch(/Listening on/);
+  });
+
+  it.skipIf(process.platform === 'win32')('closes cleanly when SIGINT is sent the moment Listening appears', async () => {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const dir = tempDir(`brain-sigint-listen-${attempt}-`);
+      const proc = spawnMain({ DATA_DIR: dir, PORT: '0' });
+      const started = Date.now();
+      while (Date.now() - started < 10_000) {
+        if (/Listening on 127\.0\.0\.1:\d+/.test(proc.stdout())) break;
+        if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
+          throw new Error(`The brain exited before Listening on attempt ${attempt}: ${proc.stderr()}`);
+        }
+        await sleep(1);
+      }
+      expect(proc.stdout()).toMatch(/Listening on 127\.0\.0\.1:\d+/);
+      proc.child.kill('SIGINT');
+      const result = await proc.exited;
+      expect(result.code, `attempt ${attempt}`).toBe(0);
+      expect(result.signal, `attempt ${attempt}`).toBeNull();
+    }
   });
 
   it('prints one sentence and exits 1 when DATA_DIR or PORT is missing', async () => {

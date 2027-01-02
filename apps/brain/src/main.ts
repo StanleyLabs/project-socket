@@ -76,9 +76,10 @@ function writeLine(line: string): void {
 
 async function main(): Promise<void> {
   let brain: Brain | undefined;
-  let closing = false;
   let crashing = false;
   let running = false;
+  let stopRequested = false;
+  let announced = false;
   const printError = createErrorPrinter();
 
   const crash = (error: unknown) => {
@@ -102,8 +103,42 @@ async function main(): Promise<void> {
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
 
+  const finishClose = (started: Brain) => {
+    void started
+      .close()
+      .then((report) => {
+        if (report.unsaved > 0) {
+          process.stderr.write(`${report.unsaved} unsaved log entries\n`);
+        }
+        process.exit(0);
+      })
+      .catch(() => {
+        process.exit(1);
+      });
+  };
+
+  const closeCleanly = () => {
+    if (crashing) return;
+    if (stopRequested) {
+      process.exit(0);
+    }
+    stopRequested = true;
+    if (!brain || !announced) return;
+    finishClose(brain);
+  };
+
+  for (const signal of STOP_SIGNALS) {
+    try {
+      process.on(signal, closeCleanly);
+    } catch {
+      // Some signals are missing on some systems.
+    }
+  }
+
+  let dataDir: string;
   try {
     const config = readConfig();
+    dataDir = config.dataDir;
     brain = await startBrain({
       dataDir: config.dataDir,
       port: config.port,
@@ -120,10 +155,6 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  writeLine(`Listening on 127.0.0.1:${brain.port}`);
-  writeLine(`Brain number ${brain.brainNumber}`);
-  writeLine(`Data folder ${readConfig().dataDir}`);
-
   brain.subscribe('bodyConnected', (event) => {
     writeLine(`connected ${printable(event.bodyId)}`);
   });
@@ -138,36 +169,24 @@ async function main(): Promise<void> {
     writeLine(`finished ${printable(event.actionId)} ${printable(event.outcome)}`);
   });
 
-  const closeCleanly = () => {
-    if (crashing) return;
-    if (closing) {
-      process.exit(0);
-    }
-    closing = true;
-    const running = brain;
-    if (!running) {
-      process.exit(1);
-    }
-    void running
-      .close()
-      .then((report) => {
-        if (report.unsaved > 0) {
-          process.stderr.write(`${report.unsaved} unsaved log entries\n`);
-        }
-        process.exit(0);
-      })
-      .catch(() => {
-        process.exit(1);
-      });
-  };
+  // Let a signal that arrived during startup run before the ready line.
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 
-  for (const signal of STOP_SIGNALS) {
-    try {
-      process.on(signal, closeCleanly);
-    } catch {
-      // Some signals are missing on some systems.
-    }
+  if (stopRequested) {
+    finishClose(brain);
+    return;
   }
+
+  announced = true;
+  if (stopRequested) {
+    finishClose(brain);
+    return;
+  }
+  writeLine(`Listening on 127.0.0.1:${brain.port}`);
+  writeLine(`Brain number ${brain.brainNumber}`);
+  writeLine(`Data folder ${dataDir}`);
 }
 
 const startedAsProgram =
