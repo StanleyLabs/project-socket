@@ -266,7 +266,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
         (error: unknown) => {
           signal.removeEventListener('abort', onHalt);
           if (halted || signal.aborted) resolve(undefined);
-          else reject(error);
+          else reject(error instanceof Error ? error : new Error(String(error)));
         },
       );
     });

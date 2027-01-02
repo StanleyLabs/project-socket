@@ -58,7 +58,7 @@ describe('real reader wiring', () => {
   it('refuses a read before a window is bound', async () => {
     const reader = createReader({
       start: async () => {},
-      ask: async () => ({}),
+      ask: () => Promise.resolve({}),
       stop() {},
     });
     await expect(reader.read(500)).rejects.toThrow(/window|Windows/i);

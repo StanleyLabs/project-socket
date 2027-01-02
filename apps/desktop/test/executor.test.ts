@@ -490,7 +490,7 @@ describe('desktop recheck', () => {
     expect(h.results.find((item) => item.actionId === 'open-1')?.detail ?? '').toMatch(/tab|setting/i);
   });
 
-  it('does not type an expired action', async () => {
+  it('does not type an expired action', () => {
     const h = noteHarness();
     h.executor.handleAct({
       actionId: 'type-late',
