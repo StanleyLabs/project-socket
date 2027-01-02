@@ -88,7 +88,7 @@ todos:
     status: completed
   - id: t29-third-party
     content: "Task 29: Third-party list"
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -445,7 +445,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** the command exits cleanly, and running it is part of CI's `pnpm test`.
 - **Depends on:** 27
 
-### 29. Third-party list
+### 29. Third-party list (done)
 - **Goal:** one list of every direct dependency with its version and license.
 - **Files:** `THIRD_PARTY.md`
 - **Test:** compare by hand with the lockfile's direct dependencies.
