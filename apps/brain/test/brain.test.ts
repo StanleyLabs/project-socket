@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -305,12 +305,8 @@ function spawnMain(env: NodeJS.ProcessEnv, extraArgs: string[] = []) {
   return spawnTracked(process.execPath, [...extraArgs, mainSrc], { env: { ...process.env, ...env } });
 }
 
-function folderSizeBlocks(dir: string): number {
-  let total = 0;
-  for (const name of readdirSync(dir)) {
-    total += statSync(path.join(dir, name)).size;
-  }
-  return Math.ceil(total / 512) + 8;
+function actionsDbLimitBlocks(dir: string): number {
+  return Math.ceil(statSync(path.join(dir, 'actions.db')).size / 1024);
 }
 
 function spawnMainLimited(env: NodeJS.ProcessEnv, limitBlocks: number) {
@@ -325,9 +321,29 @@ async function prepareLimitedDir(prefix: string): Promise<{ dir: string; limitBl
   const dir = tempDir(prefix);
   const starter = spawnMain({ DATA_DIR: dir, PORT: '0' });
   await waitForOutput(starter.stdout, /Listening on 127\.0\.0\.1:\d+/, 'prepare listen');
-  starter.child.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
+  starter.child.kill('SIGTERM');
   await starter.exited;
-  return { dir, limitBlocks: folderSizeBlocks(dir) };
+  return { dir, limitBlocks: actionsDbLimitBlocks(dir) };
+}
+
+function bodyId128(index: number): string {
+  const prefix = `id-${index}-`;
+  return `${prefix}${'x'.repeat(128 - prefix.length)}`;
+}
+
+async function connectUntilLogError(port: number, stderr: () => string): Promise<void> {
+  const sawError = () => /\S/.test(stderr());
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (sawError()) return;
+    const bodyId = bodyId128(attempt);
+    if (bodyId.length !== 128) throw new Error(`body ID must be 128 characters, got ${bodyId.length}`);
+    const body = await openBody(port, bodyId);
+    body.socket.close();
+    await waitFor(() => body.socket.readyState === WebSocket.CLOSED, `close body ${attempt}`, 5_000);
+  }
+  if (!sawError()) {
+    throw new Error('stderr never showed an error after connecting and closing 200 bodies');
+  }
 }
 
 async function waitForOutput(read: () => string, pattern: RegExp, label: string, ms = 10_000): Promise<RegExpMatchArray> {
@@ -809,8 +825,7 @@ describe('main.ts', () => {
       const { dir, limitBlocks } = await prepareLimitedDir('brain-ulimit-');
       const proc = spawnMainLimited({ DATA_DIR: dir, PORT: '0' }, limitBlocks);
       const listen = await waitForOutput(proc.stdout, /Listening on 127\.0\.0\.1:(\d+)/, 'limited listen');
-      await openBody(Number(listen[1]));
-      await waitForOutput(proc.stderr, /\S/, 'runtime error line', 8_000);
+      await connectUntilLogError(Number(listen[1]), proc.stderr);
       const first = proc.stderr();
       const firstLines = first.split(/\r?\n/).filter((line) => line.trim() !== '');
       expect(firstLines.length).toBeGreaterThan(0);
@@ -851,8 +866,7 @@ describe('main.ts', () => {
     const { dir, limitBlocks } = await prepareLimitedDir('brain-unsaved-');
     const proc = spawnMainLimited({ DATA_DIR: dir, PORT: '0' }, limitBlocks);
     const listen = await waitForOutput(proc.stdout, /Listening on 127\.0\.0\.1:(\d+)/, 'unsaved listen');
-    await openBody(Number(listen[1]));
-    await waitForOutput(proc.stderr, /\S/, 'unsaved write error', 8_000);
+    await connectUntilLogError(Number(listen[1]), proc.stderr);
     proc.child.kill('SIGTERM');
     const result = await proc.exited;
     expect(result.code === 0 || result.code === 1).toBe(true);
