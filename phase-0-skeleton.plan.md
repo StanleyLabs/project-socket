@@ -70,7 +70,7 @@ todos:
     status: completed
   - id: t23-sim-clock
     content: "Task 23: Sim clock measurement and brain number check"
-    status: pending
+    status: completed
   - id: t24-sim-outbox
     content: "Task 24: Sim outbox - progress never delays a result"
     status: pending
