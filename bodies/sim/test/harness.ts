@@ -3,16 +3,19 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PROTOCOL_VERSION, type BrainToBody } from 'protocol';
 import { startBrain, type Brain } from '../../../apps/brain/src/brain.ts';
 import { ActionLogError, type ActionLog, type NewLogEntry } from '../../../apps/brain/src/log/action-log.ts';
 import type { BrainEventMap, BrainEventName } from '../../../apps/brain/src/events/events.ts';
 import { BRAIN_NUMBER_FILE } from '../src/brain-number.ts';
+import { SIM_CAPABILITIES } from '../src/capabilities.ts';
 import { startSimClient, type ClientSwitches, type SimClient } from '../src/client.ts';
 import { RECORD_NAME } from '../src/executor.ts';
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 const brainMain = fileURLToPath(new URL('../../../apps/brain/src/main.ts', import.meta.url));
+const brainSrc = pathToFileURL(fileURLToPath(new URL('../../../apps/brain/src/brain.ts', import.meta.url))).href;
 const simMain = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 
 export const STOP_LIMIT_MS = 500;
@@ -45,6 +48,7 @@ const temps: string[] = [];
 const brains: Brain[] = [];
 const clients: SimClient[] = [];
 const children: TrackedChild[] = [];
+const sockets: WebSocket[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
 export function tempDir(prefix = 'e2e-'): string {
@@ -55,6 +59,20 @@ export function tempDir(prefix = 'e2e-'): string {
 
 export function recordPath(stateDir: string): string {
   return path.join(stateDir, RECORD_NAME);
+}
+
+export async function waitForRecord(stateDir: string, actionId: string, ms = 10_000): Promise<void> {
+  if (readRecord(stateDir)?.actionId === actionId) return;
+  mkdirSync(stateDir, { recursive: true });
+  const waiter = createWaiter();
+  const watcher = watch(stateDir, () => {
+    waiter.ping();
+  });
+  try {
+    await waiter.wait(() => readRecord(stateDir)?.actionId === actionId, `record ${actionId}`, ms);
+  } finally {
+    watcher.close();
+  }
 }
 
 export function readRecord(stateDir: string): { actionId: string; capability: string } | undefined {
@@ -124,13 +142,16 @@ export function memoryLog() {
 
 export function recordingLog() {
   const entries: LogRow[] = [];
+  const waiter = createWaiter();
   return {
     entries,
+    wait: waiter.wait.bind(waiter),
     wrapLog(log: ActionLog) {
       return {
         append(entry: NewLogEntry) {
           const saved = log.append(entry);
           entries.push({ ...entry, seq: saved.seq });
+          waiter.ping();
           return saved;
         },
         appendMany(list: NewLogEntry[]) {
@@ -139,6 +160,7 @@ export function recordingLog() {
             const row = saved[index];
             if (row) entries.push({ ...entry, seq: row.seq });
           });
+          waiter.ping();
           return saved;
         },
       };
@@ -339,6 +361,14 @@ export async function closeHarness(): Promise<void> {
     }
   }
   brains.length = 0;
+  for (const socket of sockets) {
+    try {
+      socket.close();
+    } catch {
+      // Already closed.
+    }
+  }
+  sockets.length = 0;
   for (const tracked of children) {
     try {
       killChild(tracked.child);
@@ -362,4 +392,76 @@ export function ranAction(sim: TrackedSim, actionId: string): boolean {
 
 export function logHas(entries: LogRow[], kind: string, actionId?: string): boolean {
   return entries.some((entry) => entry.kind === kind && (actionId === undefined || entry.actionId === actionId));
+}
+
+export async function readLogRows(dir: string): Promise<Array<{ actionId: string | null; kind: string; detail: string | null }>> {
+  const script = `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1], { readOnly: true, timeout: 0 });
+    const rows = db.prepare('SELECT action_id AS actionId, kind, detail FROM entries ORDER BY seq').all();
+    db.close();
+    process.stdout.write(JSON.stringify(rows));
+  `;
+  const child = spawnTracked(process.execPath, ['--input-type=module', '-e', script, path.join(dir, 'actions.db')]);
+  const result = await child.exited;
+  if (result.code !== 0) throw new Error(`log reader failed: ${child.stderr()}`);
+  return JSON.parse(child.stdout()) as Array<{ actionId: string | null; kind: string; detail: string | null }>;
+}
+
+export function spawnBrainDriver(dir: string, port: number) {
+  return spawnTracked(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import { startBrain } from ${JSON.stringify(brainSrc)};
+     const brain = await startBrain({ dataDir: ${JSON.stringify(dir)}, port: ${port} });
+     process.stdout.write(JSON.stringify({ port: brain.port }) + '\\n');
+     brain.subscribe('bodyConnected', () => {
+       const runId = brain.startRun();
+       const pending = brain.request(runId, 'sim-1', 'sim.wait', { ms: 20000 }, Date.now() + 30000);
+       process.stdout.write(JSON.stringify({ actionId: pending.actionId }) + '\\n');
+     });
+     setInterval(() => {}, 1000);`,
+  ]);
+}
+
+export async function openRawBody(port: number, bodyId: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+  sockets.push(socket);
+  const received: BrainToBody[] = [];
+  const waiter = createWaiter();
+  socket.addEventListener('open', () => {
+    waiter.ping();
+  });
+  socket.addEventListener('message', (event) => {
+    try {
+      received.push(JSON.parse(String(event.data)) as BrainToBody);
+    } catch {
+      // Ignore frames the test does not need to decode.
+    }
+    waiter.ping();
+  });
+  socket.addEventListener('close', () => {
+    waiter.ping();
+  });
+  await waiter.wait(() => socket.readyState === WebSocket.OPEN, `raw open ${bodyId}`);
+  socket.send(
+    JSON.stringify({
+      t: 'hello',
+      protocolVersion: PROTOCOL_VERSION,
+      bodyId,
+      kind: 'sim',
+      capabilities: SIM_CAPABILITIES,
+    }),
+  );
+  await waiter.wait(() => received.some((message) => message.t === 'welcome'), `raw welcome ${bodyId}`);
+  socket.send(JSON.stringify({ t: 'ping', id: 1 }));
+  await waiter.wait(() => received.some((message) => message.t === 'pong'), `raw pong ${bodyId}`);
+  return {
+    socket,
+    received,
+    wait: waiter.wait.bind(waiter),
+    send(message: unknown) {
+      socket.send(typeof message === 'string' ? message : JSON.stringify(message));
+    },
+  };
 }
