@@ -4,10 +4,14 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AllowedWindow, Driver } from './fake-driver.ts';
+import { readProcess } from './process-info.ts';
 
 export type { AllowedWindow, Driver };
 
 export const DRIVER_VERSION = '0.90.0';
+export const DRIVER_CALL_MS = 60_000;
+export const DRIVER_WINDOW_MS = 5_000;
+export const DRIVER_STEPS_MS = 30_000;
 
 const DEFAULT_EXE = path.join(
   process.env['LOCALAPPDATA'] ?? '',
@@ -22,6 +26,11 @@ export type StartCuaDriverOptions = {
   executable?: string;
 };
 
+export type DriverStep = {
+  tool: string;
+  args: Record<string, unknown>;
+};
+
 function executablePath(explicit?: string): string {
   const configured = explicit?.trim() || process.env['CUA_DRIVER']?.trim();
   return configured && configured !== '' ? configured : DEFAULT_EXE;
@@ -31,6 +40,7 @@ function spawnDriver(executable: string, manifest: string) {
   const script = executable.endsWith('.mjs') || executable.endsWith('.js');
   return spawn(script ? process.execPath : executable, script ? [executable, 'mcp', '--direct', '--text-only'] : ['mcp', '--direct', '--text-only'], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
     env: {
       ...process.env,
       CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false',
@@ -69,12 +79,26 @@ function writeManifest(window: AllowedWindow): string {
   return file;
 }
 
+function timeoutFor(method: string, params: unknown): number {
+  if (method === 'tools/call' && params !== null && typeof params === 'object') {
+    const name = (params as { name?: unknown }).name;
+    if (name === 'get_window_state') return DRIVER_WINDOW_MS;
+    if (name === 'run_steps') return DRIVER_STEPS_MS;
+  }
+  return DRIVER_CALL_MS;
+}
+
+function isErrorResult(result: unknown): boolean {
+  return result !== null && typeof result === 'object' && (result as { isError?: unknown }).isError === true;
+}
+
 class CuaDriver implements Driver {
   private child: ChildProcess | undefined;
   private startedAt: number | undefined;
   private window: AllowedWindow | undefined;
   private nextId = 1;
   private buffer = '';
+  private dead: string | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private readonly executable: string;
 
@@ -93,21 +117,28 @@ class CuaDriver implements Driver {
     const child = spawnDriver(this.executable, manifest);
     this.child = child;
     this.window = window;
-    this.startedAt = Date.now();
+    this.dead = undefined;
     child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk.toString('utf8')));
-    child.once('exit', () => {
+    child.stdin?.on('error', () => {});
+    const fail = (why: string) => {
+      this.failAll(why);
       this.child = undefined;
-    });
+    };
+    child.once('error', (error) => fail(error.message));
+    child.once('exit', (code) => fail(`The driver process ended (${code})`));
     await this.rpc('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
       clientInfo: { name: 'socket-desktop', version: DRIVER_VERSION },
     });
     this.notify('notifications/initialized', {});
+    const live = child.pid !== undefined ? readProcess(child.pid) : undefined;
+    this.startedAt = live?.startTime;
   }
 
   stop(): void {
     const child = this.child;
+    this.failAll('The driver process ended');
     this.child = undefined;
     this.window = undefined;
     if (!child) return;
@@ -115,7 +146,7 @@ class CuaDriver implements Driver {
   }
 
   gone(): boolean {
-    return this.child === undefined || this.child.killed || this.child.exitCode !== null;
+    return this.dead !== undefined || this.child === undefined || this.child.exitCode !== null;
   }
 
   typed(): string[] {
@@ -124,17 +155,21 @@ class CuaDriver implements Driver {
 
   async typeText(text: string): Promise<void> {
     if (!this.window) throw new Error('The driver is not running.');
-    await this.rpc('tools/call', {
-      name: 'type_text',
-      arguments: { pid: this.window.pid, window_id: this.window.windowId, text },
-    });
+    await this.call('type_text', { pid: this.window.pid, window_id: this.window.windowId, text });
   }
 
   async pressKey(key: string): Promise<void> {
     if (!this.window) throw new Error('The driver is not running.');
-    await this.rpc('tools/call', {
-      name: 'press_key',
-      arguments: { pid: this.window.pid, window_id: this.window.windowId, key },
+    await this.call('press_key', { pid: this.window.pid, window_id: this.window.windowId, key });
+  }
+
+  async runSteps(steps: DriverStep[]): Promise<void> {
+    if (!this.window) throw new Error('The driver is not running.');
+    await this.call('run_steps', {
+      pid: this.window.pid,
+      window_id: this.window.windowId,
+      steps,
+      foreground_fallback: true,
     });
   }
 
@@ -143,11 +178,18 @@ class CuaDriver implements Driver {
   }
 
   program(): string {
-    return path.basename(this.executable);
+    const live = this.child?.pid !== undefined ? readProcess(this.child.pid) : undefined;
+    return live?.program ?? path.basename(this.executable);
   }
 
   startTime(): number | undefined {
     return this.startedAt;
+  }
+
+  private failAll(why: string): void {
+    this.dead = why;
+    for (const waiter of this.pending.values()) waiter.reject(new Error(why));
+    this.pending.clear();
   }
 
   private onData(chunk: string): void {
@@ -165,6 +207,7 @@ class CuaDriver implements Driver {
         if (!waiter) continue;
         this.pending.delete(message.id);
         if (message.error) waiter.reject(new Error(message.error.message ?? 'Cua Driver call failed'));
+        else if (isErrorResult(message.result)) waiter.reject(new Error('Cua Driver reported isError'));
         else waiter.resolve(message.result);
       } catch {
         // Ignore lines that are not JSON-RPC.
@@ -176,13 +219,32 @@ class CuaDriver implements Driver {
     this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   }
 
+  private async call(name: string, args: unknown): Promise<void> {
+    await this.rpc('tools/call', { name, arguments: args });
+  }
+
   private rpc(method: string, params: unknown): Promise<unknown> {
+    if (this.dead) return Promise.reject(new Error(this.dead));
     const id = this.nextId;
     this.nextId += 1;
     const child = this.child;
     if (!child?.stdin) return Promise.reject(new Error('The driver is not running.'));
+    const timeoutMs = timeoutFor(method, params);
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${method} timed out`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
       child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
   }

@@ -212,15 +212,24 @@ function startClient(options: { url: string; stateDir?: string; noteDir?: string
   const reader = createFakeReader({ facts: { ...LIVE } });
   const originalType = driver.typeText.bind(driver);
   const originalPress = driver.pressKey.bind(driver);
+  const originalSteps = driver.runSteps.bind(driver);
+  const syncText = () => {
+    const text = driver.typed().filter((line) => !line.startsWith('key:')).join('');
+    reader.setFacts({ ...LIVE, text });
+    return text;
+  };
   driver.typeText = async (text: string) => {
     await originalType(text);
-    reader.setFacts({ ...LIVE, text });
+    syncText();
+  };
+  driver.runSteps = async (steps) => {
+    await originalSteps(steps);
+    syncText();
   };
   driver.pressKey = async (key: string) => {
     await originalPress(key);
     if (key === 'ctrl+s') {
-      const text = driver.typed().filter((line) => !line.startsWith('key:')).join('');
-      writeFileSync(path.join(noteDir, 'groceries.txt'), text);
+      writeFileSync(path.join(noteDir, 'groceries.txt'), syncText());
     }
   };
   const client = startDesktopClient({

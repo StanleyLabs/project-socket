@@ -4,6 +4,11 @@ export type AllowedWindow = {
   windowId: number;
 };
 
+export type DriverStep = {
+  tool: string;
+  args: Record<string, unknown>;
+};
+
 export type Driver = {
   start(window?: AllowedWindow): Promise<void>;
   stop(): void;
@@ -11,6 +16,7 @@ export type Driver = {
   typed(): string[];
   typeText(text: string): Promise<void>;
   pressKey(key: string): Promise<void>;
+  runSteps(steps: DriverStep[]): Promise<void>;
   pid(): number | undefined;
   program(): string;
   startTime(): number | undefined;
@@ -49,6 +55,14 @@ export function createFakeDriver(): Driver {
     pressKey(key) {
       if (!running || !allowed) return Promise.reject(new Error('The driver is not running.'));
       lines.push(`key:${key}`);
+      return Promise.resolve();
+    },
+    runSteps(steps) {
+      if (!running || !allowed) return Promise.reject(new Error('The driver is not running.'));
+      for (const step of steps) {
+        if (step.tool === 'type_text' && typeof step.args['text'] === 'string') lines.push(step.args['text']);
+        if (step.tool === 'press_key' && typeof step.args['key'] === 'string') lines.push(`key:${step.args['key']}`);
+      }
       return Promise.resolve();
     },
     pid() {

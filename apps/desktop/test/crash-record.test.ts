@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearLeftovers, readCrashRecord, writeCrashRecord } from '../src/crash-record.ts';
+import { liveProcessTools, readProcess } from '../src/process-info.ts';
 
 let temps: string[] = [];
 
@@ -77,5 +78,12 @@ describe('crash record', () => {
     });
     expect(ended).toEqual([4242]);
     expect(readCrashRecord(dir)).toBeUndefined();
+  });
+
+  it('reads the current process with real lookup', () => {
+    const live = readProcess(process.pid);
+    expect(live?.program.toLowerCase()).toMatch(/node/);
+    expect(live?.startTime).toEqual(expect.any(Number));
+    expect(liveProcessTools().readProcess(process.pid)?.program).toBe(live?.program);
   });
 });

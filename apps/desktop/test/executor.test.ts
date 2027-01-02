@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createCuaDriver } from '../src/driver.ts';
 import {
   createExecutor,
   type Executor,
@@ -10,8 +11,10 @@ import {
   type ExecutorTimers,
   type TimerHandle,
 } from '../src/executor.ts';
-import { createFakeDriver } from '../src/fake-driver.ts';
 import { createFakeReader, type LiveFacts } from '../src/fake-reader.ts';
+import { readCrashRecord } from '../src/crash-record.ts';
+
+const fakeDriver = fileURLToPath(new URL('./fake-cua-driver.mjs', import.meta.url));
 
 const START = 1_800_000_000_000;
 const executorSrc = fileURLToPath(new URL('../src/executor.ts', import.meta.url));
@@ -28,7 +31,26 @@ afterEach(() => {
   executors = [];
   for (const dir of temps) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   temps = [];
+  delete process.env['FAKE_DRIVER_MODE'];
+  delete process.env['FAKE_DRIVER_DELAY_MS'];
+  delete process.env['FAKE_DRIVER_CHUNK'];
+  delete process.env['FAKE_DRIVER_CHUNK_MS'];
+  delete process.env['FAKE_DRIVER_LOG'];
+  delete process.env['FAKE_DRIVER_START_DELAY_MS'];
+  delete process.env['FAKE_DRIVER_MODE_FILE'];
 });
+
+function typedFrom(log: string): string {
+  try {
+    return readFileSync(log, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => (JSON.parse(line) as { piece: string }).piece)
+      .join('');
+  } catch {
+    return '';
+  }
+}
 
 function createFakeClock(start = START) {
   let now = start;
@@ -207,13 +229,27 @@ function approved(extra: Record<string, string> = {}) {
   };
 }
 
-function noteHarness(options?: { facts?: LiveFacts; delayMs?: number; tab?: boolean }) {
+function noteHarness(options?: {
+  facts?: LiveFacts;
+  delayMs?: number;
+  tab?: boolean;
+  lookupApp?: () => Promise<typeof APP>;
+  openNote?: () => Promise<{ pid: number; windowId: number } | { tab: true }>;
+}) {
   const noteDir = mkdtempSync(path.join(tmpdir(), 'desktop-note-'));
   temps.push(noteDir);
+  const log = path.join(noteDir, 'typed.jsonl');
+  const modeFile = path.join(noteDir, 'mode.txt');
+  writeFileSync(modeFile, 'ok\n');
+  process.env['FAKE_DRIVER_LOG'] = log;
+  process.env['FAKE_DRIVER_MODE_FILE'] = modeFile;
+  process.env['FAKE_DRIVER_DELAY_MS'] = '15';
+  process.env['FAKE_DRIVER_CHUNK'] = '1000';
+  process.env['FAKE_DRIVER_CHUNK_MS'] = '0';
   const clock = createFakeClock();
   const timers = createFakeTimers();
   const results: ExecutorResult[] = [];
-  const driver = createFakeDriver();
+  const drivers: Array<ReturnType<typeof createCuaDriver>> = [];
   const reader = createFakeReader({
     facts: options?.facts ?? LIVE,
     ...(options?.delayMs !== undefined ? { delayMs: options.delayMs } : {}),
@@ -225,16 +261,32 @@ function noteHarness(options?: { facts?: LiveFacts; delayMs?: number; tab?: bool
     now: clock.now,
     timers,
     reader,
-    createDriver: () => driver,
-    lookupApp: () => Promise.resolve(APP),
-    openNote: () => Promise.resolve(options?.tab ? { tab: true } : { pid: 11, windowId: 22 }),
+    createDriver: () => {
+      const driver = createCuaDriver(fakeDriver);
+      drivers.push(driver);
+      return driver;
+    },
+    lookupApp: options?.lookupApp ?? (() => Promise.resolve(APP)),
+    openNote: options?.openNote ?? (() => Promise.resolve(options?.tab ? { tab: true } : { pid: 11, windowId: 22 })),
     onResult(result) {
       results.push(result);
     },
   });
   executors.push(executor);
   executor.start();
-  return { executor, clock, timers, results, driver, reader, noteDir };
+  return {
+    executor,
+    clock,
+    timers,
+    results,
+    drivers,
+    reader,
+    noteDir,
+    log,
+    typed: () => typedFrom(log),
+    hang: () => writeFileSync(modeFile, 'hang\n'),
+    gone: () => drivers.every((driver) => driver.gone()),
+  };
 }
 
 describe('desktop recheck', () => {
@@ -261,7 +313,8 @@ describe('desktop recheck', () => {
       expiresAt: h.clock.now() + 10_000,
     });
     await expect.poll(() => h.results.some((item) => item.actionId === 'type-1' && item.ok)).toBe(true);
-    expect(h.driver.typed()).toContain('milk and eggs');
+    expect(h.typed()).toContain('milk and eggs');
+    expect(readCrashRecord(h.noteDir)?.actionIds).toEqual(['open-1']);
   });
 
   it.each(['window', 'controlType', 'controlClass', 'packageFamily', 'publisher'] as const)(
@@ -270,7 +323,6 @@ describe('desktop recheck', () => {
       const h = noteHarness({
         facts: { ...LIVE, [key]: key === 'window' ? '99' : 'changed' },
       });
-      await h.driver.start({ pid: 11, windowId: 22 });
       h.executor.handleAct({
         actionId: 'type-bad',
         capability: 'desktop.type_note',
@@ -278,7 +330,7 @@ describe('desktop recheck', () => {
         expiresAt: h.clock.now() + 10_000,
       });
       await expect.poll(() => h.results[0]).toMatchObject({ actionId: 'type-bad', ok: false });
-      expect(h.driver.typed()).toEqual([]);
+      expect(h.typed()).toBe('');
     },
   );
 
@@ -327,7 +379,6 @@ describe('desktop recheck', () => {
 
   it('refuses a slow reader without delaying stop', async () => {
     const h = noteHarness({ delayMs: 800 });
-    await h.driver.start({ pid: 11, windowId: 22 });
     const started = Date.now();
     h.executor.handleAct({
       actionId: 'type-slow',
@@ -338,13 +389,12 @@ describe('desktop recheck', () => {
     h.executor.stop();
     expect(Date.now() - started).toBeLessThan(200);
     await expect.poll(() => h.results.some((item) => item.actionId === 'type-slow')).toBe(true);
-    expect(h.driver.typed()).toEqual([]);
+    expect(h.typed()).toBe('');
   });
 
   it('returns only yes or no from check_note', async () => {
     const h = noteHarness({ facts: { ...LIVE, text: 'milk and eggs' } });
     writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
-    await h.driver.start({ pid: 11, windowId: 22 });
     h.executor.handleAct({
       actionId: 'check-1',
       capability: 'desktop.check_note',
@@ -378,7 +428,6 @@ describe('desktop recheck', () => {
 
   it('does not type an expired action', async () => {
     const h = noteHarness();
-    await h.driver.start({ pid: 11, windowId: 22 });
     h.executor.handleAct({
       actionId: 'type-late',
       capability: 'desktop.type_note',
@@ -386,7 +435,7 @@ describe('desktop recheck', () => {
       expiresAt: h.clock.now(),
     });
     expect(h.results).toEqual([{ actionId: 'type-late', ok: false, code: 'expired' }]);
-    expect(h.driver.typed()).toEqual([]);
+    expect(h.typed()).toBe('');
   });
 
   it('ends the driver before the stopped result', async () => {
@@ -404,7 +453,7 @@ describe('desktop recheck', () => {
       args: { name: 'groceries', effect: 'open', ...APP },
       expiresAt: h.clock.now() + 10_000,
     });
-    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok)).toBe(true);
+    await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok), { timeout: 5_000 }).toBe(true);
     h.executor.handleAct({
       actionId: 'type-1',
       capability: 'desktop.type_note',
@@ -412,8 +461,227 @@ describe('desktop recheck', () => {
       expiresAt: h.clock.now() + 10_000,
     });
     h.executor.stop();
-    expect(h.driver.gone()).toBe(true);
+    expect(h.gone()).toBe(true);
     await expect.poll(() => h.results.find((item) => item.actionId === 'type-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+    expect(readCrashRecord(h.noteDir)).toBeUndefined();
+  });
+});
+
+async function openNote(h: ReturnType<typeof noteHarness>) {
+  h.executor.handleAct({
+    actionId: 'create-1',
+    capability: 'desktop.create_note',
+    args: { name: 'groceries', effect: 'create' },
+    expiresAt: h.clock.now() + 10_000,
+  });
+  await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok), { timeout: 5_000 }).toBe(true);
+  h.executor.handleAct({
+    actionId: 'open-1',
+    capability: 'desktop.open_note',
+    args: { name: 'groceries', effect: 'open', ...APP },
+    expiresAt: h.clock.now() + 10_000,
+  });
+  await expect.poll(() => h.results.some((item) => item.actionId === 'open-1' && item.ok), { timeout: 5_000 }).toBe(true);
+}
+
+describe('desktop stop paths', () => {
+  it('ends the driver on stop during typing and accepts later work', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.hang();
+    h.executor.handleAct({
+      actionId: 'type-1',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    h.executor.stop();
+    expect(h.gone()).toBe(true);
+    await expect.poll(() => h.results.find((item) => item.actionId === 'type-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+    writeFileSync(path.join(h.noteDir, 'mode.txt'), 'ok\n');
+    h.executor.handleAct({
+      actionId: 'create-2',
+      capability: 'desktop.create_note',
+      args: { name: 'later', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-2' && item.ok)).toBe(true);
+  });
+
+  it('ends the driver when the brain is lost', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.executor.disconnect();
+    expect(h.gone()).toBe(true);
+  });
+
+  it('ends the driver when a running action expires', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.hang();
+    h.executor.handleAct({
+      actionId: 'type-exp',
+      capability: 'desktop.type_note',
+      args: approved(),
+      expiresAt: h.clock.now() + 80,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.clock.advance(80);
+    h.timers.advance(80);
+    expect(h.gone()).toBe(true);
+    await expect.poll(() => h.results.find((item) => item.actionId === 'type-exp')).toMatchObject({
+      ok: false,
+      code: 'expired',
+    });
+  });
+
+  it('ends the driver when the program closes', async () => {
+    const h = noteHarness();
+    await openNote(h);
+    h.executor.close();
+    expect(h.gone()).toBe(true);
+  });
+
+  it('does not start the driver after a stop while Notepad is opening', async () => {
+    let release: (() => void) | undefined;
+    const h = noteHarness({
+      openNote: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ pid: 11, windowId: 22 });
+        }),
+    });
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    h.executor.stop();
+    release?.();
+    await expect.poll(() => h.results.find((item) => item.actionId === 'open-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+    expect(h.drivers).toEqual([]);
+  });
+
+  it('ends the driver when stop arrives while it is starting', async () => {
+    process.env['FAKE_DRIVER_START_DELAY_MS'] = '400';
+    const h = noteHarness();
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.results.some((item) => item.actionId === 'create-1' && item.ok)).toBe(true);
+    h.executor.handleAct({
+      actionId: 'open-1',
+      capability: 'desktop.open_note',
+      args: { name: 'groceries', effect: 'open', ...APP },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await expect.poll(() => h.drivers.length).toBe(1);
+    h.executor.stop();
+    expect(h.gone()).toBe(true);
+    await expect.poll(() => h.results.find((item) => item.actionId === 'open-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+  });
+
+  it('stops during create_note', async () => {
+    const h = noteHarness({
+      lookupApp: () => new Promise(() => {}),
+    });
+    h.executor.handleAct({
+      actionId: 'create-1',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    h.executor.stop();
+    await expect.poll(() => h.results.find((item) => item.actionId === 'create-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+  });
+
+  it('stops during the Notepad lookup', async () => {
+    const h = noteHarness({
+      lookupApp: () => new Promise(() => {}),
+    });
+    h.executor.handleAct({
+      actionId: 'create-look',
+      capability: 'desktop.create_note',
+      args: { name: 'groceries', effect: 'create' },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    h.executor.stop();
+    await expect.poll(() => h.results.find((item) => item.actionId === 'create-look')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+  });
+
+  it('stops during save', async () => {
+    const h = noteHarness({ facts: { ...LIVE, windowTitle: '*groceries.txt - Notepad' } });
+    await openNote(h);
+    h.hang();
+    h.executor.handleAct({
+      actionId: 'save-1',
+      capability: 'desktop.save_note',
+      args: {
+        name: 'groceries',
+        effect: 'save',
+        window: '22',
+        windowClass: 'Notepad',
+        windowTitle: '*groceries.txt - Notepad',
+        controlType: 'ControlType.Document',
+        controlName: 'Text editor',
+        controlClass: 'RichEditD2DPT',
+        ...APP,
+      },
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    h.executor.stop();
+    expect(h.gone()).toBe(true);
+    await expect.poll(() => h.results.find((item) => item.actionId === 'save-1')).toMatchObject({
+      ok: false,
+      code: 'stopped',
+    });
+  });
+
+  it('stops during check', async () => {
+    const h = noteHarness({ delayMs: 800, facts: { ...LIVE, text: 'milk and eggs' } });
+    writeFileSync(path.join(h.noteDir, 'groceries.txt'), 'milk and eggs');
+    h.executor.handleAct({
+      actionId: 'check-stop',
+      capability: 'desktop.check_note',
+      args: approved({ effect: 'check' }),
+      expiresAt: h.clock.now() + 10_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    h.executor.stop();
+    await expect.poll(() => h.results.find((item) => item.actionId === 'check-stop')).toMatchObject({
       ok: false,
       code: 'stopped',
     });

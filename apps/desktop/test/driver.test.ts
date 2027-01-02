@@ -133,36 +133,23 @@ describe('fake driver process', () => {
       executable: fakeDriver,
     });
     started.push(driver);
-    const pending = driver.typeText('x').then(
-      () => 'resolved',
-      () => 'rejected',
-    );
-    const winner = await Promise.race([
-      pending,
-      new Promise((resolve) => setTimeout(() => resolve('still-waiting'), 800)),
-    ]);
-    expect(['rejected', 'still-waiting']).toContain(winner);
+    await expect(driver.typeText('x')).rejects.toThrow(/ended|crash|driver/i);
   });
 
-  it('can hang on a call', async () => {
+  it('fails a waiting call as soon as the driver is stopped', async () => {
     process.env['FAKE_DRIVER_MODE'] = 'hang';
     const driver = await startCuaDriver({
       window: { pid: 11, windowId: 22 },
       executable: fakeDriver,
     });
     started.push(driver);
-    const pending = driver.typeText('x').then(
-      () => 'resolved',
-      () => 'rejected',
-    );
-    const winner = await Promise.race([
-      pending,
-      new Promise((resolve) => setTimeout(() => resolve('still-waiting'), 400)),
-    ]);
-    expect(winner).toBe('still-waiting');
+    const pending = driver.typeText('x');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    driver.stop();
+    await expect(pending).rejects.toThrow(/ended|driver/i);
   });
 
-  it('can answer with isError', async () => {
+  it('treats isError as a failure', async () => {
     process.env['FAKE_DRIVER_MODE'] = 'isError';
     process.env['FAKE_DRIVER_DELAY_MS'] = '10';
     process.env['FAKE_DRIVER_CHUNK_MS'] = '0';
@@ -171,6 +158,17 @@ describe('fake driver process', () => {
       executable: fakeDriver,
     });
     started.push(driver);
-    await expect(driver.typeText('bad')).resolves.toBeUndefined();
+    await expect(driver.typeText('bad')).rejects.toThrow(/isError/i);
+  });
+
+  it('records a real process start time', async () => {
+    const driver = await startCuaDriver({
+      window: { pid: 11, windowId: 22 },
+      executable: fakeDriver,
+    });
+    started.push(driver);
+    expect(driver.pid()).toBeGreaterThan(0);
+    expect(driver.startTime()).toEqual(expect.any(Number));
+    expect(driver.program().length).toBeGreaterThan(0);
   });
 });

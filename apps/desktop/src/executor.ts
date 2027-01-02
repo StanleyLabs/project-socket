@@ -9,7 +9,7 @@ import {
 } from 'body-kit';
 import { readFileSync } from 'node:fs';
 import { checkDesktopArgs, findDesktopCapability } from './capabilities.ts';
-import { clearLeftovers, type LeftoverTools } from './crash-record.ts';
+import { clearCrashRecord, clearLeftovers, writeCrashRecord, type LeftoverTools } from './crash-record.ts';
 import type { Driver } from './fake-driver.ts';
 import type { LiveFacts, Reader } from './fake-reader.ts';
 import { createNoteFile, notePath } from './note-path.ts';
@@ -105,6 +105,7 @@ function resultOf(
 
 const READ_MS = 500;
 const CHECK_MS = 2_000;
+export const TYPE_GROUP_SIZE = 40;
 
 function asRecord(args: unknown): Record<string, unknown> {
   return args !== null && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
@@ -132,11 +133,32 @@ function sameFacts(approved: Record<string, unknown>, live: LiveFacts, keys: str
   return keys.every((key) => textOf(approved, key) === String(live[key as keyof LiveFacts] ?? ''));
 }
 
+export function noteGroups(text: string): string[] {
+  const groups: string[] = [];
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? '';
+    const suffix = index < lines.length - 1 ? '\n' : '';
+    if (line.length <= TYPE_GROUP_SIZE) {
+      if (line !== '' || suffix !== '') groups.push(`${line}${suffix}`);
+      continue;
+    }
+    for (let at = 0; at < line.length; at += TYPE_GROUP_SIZE) {
+      const chunk = line.slice(at, at + TYPE_GROUP_SIZE);
+      const last = at + TYPE_GROUP_SIZE >= line.length;
+      groups.push(`${chunk}${last ? suffix : ''}`);
+    }
+  }
+  return groups;
+}
+
 export function createExecutor(options: ExecutorOptions): Executor {
   let snapshot: ExecutorSnapshot = startExecutor().snapshot;
   let timer: TimerHandle | undefined;
   let work: RunningWork | null = null;
   let closed = false;
+  let halted = false;
+  let haltCode: 'stopped' | 'expired' = 'stopped';
   let driver: Driver | undefined;
   const expires = new Map<string, number>();
   const stored = new Map<string, ExecutorResult>();
@@ -187,6 +209,47 @@ export function createExecutor(options: ExecutorOptions): Executor {
     runEffects(next.effects);
   };
 
+  const endDriver = () => {
+    const current = driver;
+    driver = undefined;
+    try {
+      current?.stop();
+    } catch {
+      // Stop still continues if the driver is already gone.
+    }
+    try {
+      clearCrashRecord(options.stateDir);
+    } catch {
+      // A missing record must not block stop.
+    }
+  };
+
+  const halt = (code: 'stopped' | 'expired') => {
+    halted = true;
+    haltCode = code;
+    work?.abort.abort();
+    endDriver();
+  };
+
+  const raceHalt = async <T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> => {
+    if (halted || signal.aborted) return undefined;
+    return await new Promise<T | undefined>((resolve, reject) => {
+      const onHalt = () => resolve(undefined);
+      signal.addEventListener('abort', onHalt, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onHalt);
+          resolve(halted || signal.aborted ? undefined : value);
+        },
+        (error: unknown) => {
+          signal.removeEventListener('abort', onHalt);
+          if (halted || signal.aborted) resolve(undefined);
+          else reject(error);
+        },
+      );
+    });
+  };
+
   const finishWork = (ok: boolean, code?: string, detail?: string) => {
     const current = work;
     if (!current) return;
@@ -199,6 +262,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       now: options.now(),
       ...(code !== undefined ? { code } : {}),
     });
+    if (!work && !closed) halted = false;
   };
 
   const beginWork = (actionId: string) => {
@@ -217,19 +281,21 @@ export function createExecutor(options: ExecutorOptions): Executor {
       .then(() => runner({ actionId, capability, args, signal: abort.signal }))
       .then((outcome) => {
         if (!work || work.actionId !== actionId) return;
-        if (abort.signal.aborted) finishWork(false);
+        if (abort.signal.aborted || halted) finishWork(false);
         else if (outcome.ok) finishWork(true, undefined, outcome.detail);
         else finishWork(false, outcome.code ?? 'error', outcome.detail);
       })
       .catch((error: unknown) => {
         report(`Work failed: ${error instanceof Error ? error.message : String(error)}`);
         if (!work || work.actionId !== actionId) return;
-        finishWork(false, abort.signal.aborted ? undefined : 'error');
+        finishWork(false, abort.signal.aborted || halted ? undefined : 'error');
       });
   };
 
   const abortWork = (actionId: string) => {
     if (!work || work.actionId !== actionId) return;
+    const expiresAt = expires.get(actionId);
+    halt(expiresAt !== undefined && options.now() >= expiresAt ? 'expired' : 'stopped');
     work.abort.abort();
   };
 
@@ -248,6 +314,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
           ),
         );
       } else if (effect.type === 'ready') {
+        halted = false;
         options.onReady?.();
       }
     }
@@ -280,6 +347,14 @@ export function createExecutor(options: ExecutorOptions): Executor {
       if (closed) return;
       send({ type: 'tick', now: options.now() });
     }, delay);
+  };
+
+  const haltOutcome = (): WorkOutcome => ({ ok: false, code: haltCode });
+
+  const stoppedOrExpired = (actionId: string, signal: AbortSignal): boolean => {
+    if (halted || signal.aborted) return true;
+    const expiresAt = expires.get(actionId);
+    return expiresAt !== undefined && options.now() >= expiresAt;
   };
 
   return {
@@ -322,20 +397,12 @@ export function createExecutor(options: ExecutorOptions): Executor {
     },
     stop() {
       if (closed) return;
-      try {
-        driver?.stop();
-      } catch {
-        // Stop still continues if the driver is already gone.
-      }
-      try {
-        options.reader?.stop();
-      } catch {
-        // Stop never waits for the reader.
-      }
+      halt('stopped');
       send({ type: 'stop' });
     },
     disconnect() {
       if (closed) return;
+      halt('stopped');
       send({ type: 'disconnect' });
       for (const actionId of [...pendingCapability.keys(), ...pendingArgs.keys(), ...expires.keys()]) {
         if (work?.actionId === actionId) continue;
@@ -343,6 +410,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       }
     },
     close() {
+      halt('stopped');
       closed = true;
       clearTimer();
     },
@@ -363,10 +431,13 @@ export function createExecutor(options: ExecutorOptions): Executor {
     const name = textOf(args, 'name');
     const noteDir = options.noteDir;
     if (!noteDir) return { ok: false, code: 'error', detail: 'NOTE_DIR is missing.' };
+    if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
 
     if (input.capability === 'desktop.create_note') {
       const file = createNoteFile(noteDir, name);
-      const app = options.lookupApp ? await options.lookupApp() : undefined;
+      if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+      const app = options.lookupApp ? await raceHalt(options.lookupApp(), input.signal) : undefined;
+      if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       if (!app) return { ok: false, code: 'error', detail: 'Notepad could not be found.' };
       options.onObserve?.('app', { actionId: input.actionId, ...app });
       return { ok: true, detail: file };
@@ -374,7 +445,8 @@ export function createExecutor(options: ExecutorOptions): Executor {
 
     if (input.capability === 'desktop.open_note') {
       const file = notePath(noteDir, name);
-      const opened = options.openNote ? await options.openNote(file) : undefined;
+      const opened = options.openNote ? await raceHalt(options.openNote(file), input.signal) : undefined;
+      if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       if (!opened) return { ok: false, code: 'error', detail: 'The note could not be opened.' };
       if ('tab' in opened) {
         return {
@@ -385,8 +457,28 @@ export function createExecutor(options: ExecutorOptions): Executor {
       }
       driver = options.createDriver?.();
       if (!driver) return { ok: false, code: 'error', detail: 'The driver is missing.' };
-      await driver.start({ pid: opened.pid, windowId: opened.windowId });
+      const started = await raceHalt(
+        driver.start({ pid: opened.pid, windowId: opened.windowId }).then(() => true),
+        input.signal,
+      );
+      if (started !== true || stoppedOrExpired(input.actionId, input.signal)) {
+        endDriver();
+        return haltOutcome();
+      }
+      const pid = driver.pid();
+      const startTime = driver.startTime();
+      if (pid === undefined || startTime === undefined) {
+        endDriver();
+        return { ok: false, code: 'error', detail: 'The driver process could not be identified.' };
+      }
+      writeCrashRecord(options.stateDir, {
+        actionIds: [input.actionId],
+        pid,
+        program: driver.program(),
+        startTime,
+      });
       const live = await readLive();
+      if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       if (!live) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
       if (live.tab) {
         return {
@@ -414,8 +506,8 @@ export function createExecutor(options: ExecutorOptions): Executor {
     }
 
     const live = await readLive();
+    if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
     if (!live) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
-    if (input.signal.aborted) return { ok: false, code: 'stopped' };
     const needed = ['window', 'controlType', 'controlClass', 'packageFamily', 'publisher', 'program'];
     if (!sameFacts(args, live, needed) || !programInPackage(live)) {
       return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
@@ -427,12 +519,27 @@ export function createExecutor(options: ExecutorOptions): Executor {
 
     if (input.capability === 'desktop.type_note') {
       if (!driver || driver.gone()) return { ok: false, code: 'error', detail: 'The driver is not running.' };
-      await driver.typeText(textOf(args, 'text'));
+      for (const group of noteGroups(textOf(args, 'text'))) {
+        if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+        const again = await readLive();
+        if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+        if (!again) return { ok: false, code: 'error', detail: 'The reader did not answer in 500 ms.' };
+        if (!sameFacts(args, again, needed) || !programInPackage(again) || !titleOk(name, again.windowTitle, true)) {
+          return { ok: false, code: 'error', detail: 'The live window does not match the approved facts.' };
+        }
+        const typed = await raceHalt(
+          driver.runSteps([{ tool: 'type_text', args: { text: group } }]).then(() => true),
+          input.signal,
+        );
+        if (typed !== true || stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+      }
       return { ok: true };
     }
     if (input.capability === 'desktop.save_note') {
       if (!driver || driver.gone()) return { ok: false, code: 'error', detail: 'The driver is not running.' };
-      await driver.pressKey('ctrl+s');
+      if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
+      const saved = await raceHalt(driver.pressKey('ctrl+s').then(() => true), input.signal);
+      if (saved !== true || stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
       return { ok: true };
     }
     if (input.capability === 'desktop.check_note') {
@@ -440,6 +547,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       const deadline = Date.now() + CHECK_MS;
       let current = live;
       for (;;) {
+        if (stoppedOrExpired(input.actionId, input.signal)) return haltOutcome();
         let fileText = '';
         try {
           fileText = readFileSync(notePath(noteDir, name), 'utf8');
@@ -460,7 +568,9 @@ export function createExecutor(options: ExecutorOptions): Executor {
   async function readLive(): Promise<LiveFacts | undefined> {
     if (!options.reader) return undefined;
     try {
-      return await options.reader.read(READ_MS);
+      const reading = options.reader.read(READ_MS);
+      if (!work) return await reading;
+      return await raceHalt(reading, work.abort.signal);
     } catch {
       return undefined;
     }

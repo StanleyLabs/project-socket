@@ -1,13 +1,33 @@
 // Fake Cua Driver process for tests. Speaks the same MCP line protocol.
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-const mode = process.env['FAKE_DRIVER_MODE'] ?? 'ok';
-const delayMs = Number(process.env['FAKE_DRIVER_DELAY_MS'] ?? '40');
-const startDelayMs = Number(process.env['FAKE_DRIVER_START_DELAY_MS'] ?? '0');
-const chunkSize = Math.max(1, Number(process.env['FAKE_DRIVER_CHUNK'] ?? '2'));
-const chunkMs = Number(process.env['FAKE_DRIVER_CHUNK_MS'] ?? '30');
-const logFile = process.env['FAKE_DRIVER_LOG'] ?? '';
+function mode() {
+  const file = process.env['FAKE_DRIVER_MODE_FILE'];
+  if (file) {
+    try {
+      return readFileSync(file, 'utf8').trim() || 'ok';
+    } catch {
+      return process.env['FAKE_DRIVER_MODE'] ?? 'ok';
+    }
+  }
+  return process.env['FAKE_DRIVER_MODE'] ?? 'ok';
+}
+function delayMs() {
+  return Number(process.env['FAKE_DRIVER_DELAY_MS'] ?? '40');
+}
+function startDelayMs() {
+  return Number(process.env['FAKE_DRIVER_START_DELAY_MS'] ?? '0');
+}
+function chunkSize() {
+  return Math.max(1, Number(process.env['FAKE_DRIVER_CHUNK'] ?? '2'));
+}
+function chunkMs() {
+  return Number(process.env['FAKE_DRIVER_CHUNK_MS'] ?? '30');
+}
+function logFile() {
+  return process.env['FAKE_DRIVER_LOG'] ?? '';
+}
 const pidFile = process.env['FAKE_DRIVER_PID_FILE'] ?? '';
 
 if (pidFile) writeFileSync(pidFile, `${process.pid}\n`);
@@ -23,8 +43,9 @@ function send(message) {
 }
 
 function record(piece, tool) {
-  if (!logFile || piece === '') return;
-  appendFileSync(logFile, `${JSON.stringify({ at: Date.now(), piece, tool })}\n`);
+  const file = logFile();
+  if (!file || piece === '') return;
+  appendFileSync(file, `${JSON.stringify({ at: Date.now(), piece, tool })}\n`);
 }
 
 function textOfSteps(args) {
@@ -45,29 +66,31 @@ async function typePieces(pieces, tool) {
       record(piece, tool);
       continue;
     }
-    for (let index = 0; index < piece.length; index += chunkSize) {
-      const chunk = piece.slice(index, index + chunkSize);
+    const size = chunkSize();
+    for (let index = 0; index < piece.length; index += size) {
+      const chunk = piece.slice(index, index + size);
       record(chunk, tool);
-      if (chunkMs > 0) await sleep(chunkMs);
+      if (chunkMs() > 0) await sleep(chunkMs());
     }
   }
 }
 
 async function answer(id, result) {
-  if (delayMs > 0) await sleep(delayMs);
+  if (delayMs() > 0) await sleep(delayMs());
   send({ jsonrpc: '2.0', id, result });
 }
 
 async function handleCall(id, params) {
   const name = typeof params?.name === 'string' ? params.name : '';
   const args = params?.arguments ?? {};
-  if (mode === 'hang') return;
-  if (mode === 'crash') {
+  const current = mode();
+  if (current === 'hang') return;
+  if (current === 'crash') {
     process.exit(1);
     return;
   }
-  if (mode === 'refuse') {
-    if (delayMs > 0) await sleep(delayMs);
+  if (current === 'refuse') {
+    if (delayMs() > 0) await sleep(delayMs());
     send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'refused' } });
     return;
   }
@@ -78,7 +101,7 @@ async function handleCall(id, params) {
   } else if (name === 'press_key' && typeof args.key === 'string') {
     record(`key:${args.key}`, name);
   }
-  if (mode === 'isError') {
+  if (current === 'isError') {
     await answer(id, {
       content: [{ type: 'text', text: 'driver reported isError' }],
       isError: true,
@@ -93,7 +116,7 @@ async function handleCall(id, params) {
 
 async function handle(message) {
   if (message?.method === 'initialize') {
-    if (startDelayMs > 0) await sleep(startDelayMs);
+    if (startDelayMs() > 0) await sleep(startDelayMs());
     await answer(message.id, {
       protocolVersion: '2024-11-05',
       capabilities: {},

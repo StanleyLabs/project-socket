@@ -8,6 +8,7 @@ import type { Driver } from './fake-driver.ts';
 import { createReader } from './reader.ts';
 import type { Reader } from './fake-reader.ts';
 import type { LeftoverTools } from './crash-record.ts';
+import { liveProcessTools } from './process-info.ts';
 
 export { assertLocalBrainUrl, type ClientSwitches } from 'body-kit';
 
@@ -58,12 +59,7 @@ export function startDesktopClient(options: DesktopClientOptions): DesktopClient
         createDriver: options.createDriver ?? (() => createCuaDriver()),
         lookupApp: options.lookupApp ?? defaultLookupApp,
         openNote: options.openNote ?? defaultOpenNote,
-        leftoverTools: options.leftoverTools ?? {
-          readProcess() {
-            return undefined;
-          },
-          endProcess() {},
-        },
+        leftoverTools: options.leftoverTools ?? liveProcessTools(),
         onObserve(sensor, data) {
           holder.client?.observe(sensor, data);
         },
