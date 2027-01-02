@@ -86,6 +86,10 @@ function createFakeTimers(): FakeTimers {
   };
 }
 
+function heldCount(executor: Executor): number {
+  return (executor as Executor & { heldCount(): number }).heldCount();
+}
+
 function recordPath(stateDir: string): string {
   return path.join(stateDir, RECORD_NAME);
 }
@@ -292,6 +296,60 @@ describe('sim executor', () => {
       { actionId: 'same', ok: true, detail: 'one' },
       { actionId: 'same', ok: true, detail: 'one' },
     ]);
+  });
+
+  it('keeps the first queued act when a copy with the same actionId arrives', () => {
+    const h = harness();
+    h.executor.start();
+    act(h.executor, 'run', 'sim.wait', { ms: 5_000 }, h.clock.now() + 10_000);
+    act(h.executor, 'queued', 'sim.echo', { text: 'first' }, h.clock.now() + 50);
+    act(h.executor, 'queued', 'sim.echo', { text: 'second' }, h.clock.now() + 10_000);
+    h.clock.advance(50);
+    h.timers.advance(50);
+    expect(h.results).toContainEqual({ actionId: 'queued', ok: false, code: 'expired' });
+    expect(h.results.some((item) => item.actionId === 'queued' && item.ok)).toBe(false);
+  });
+
+  it('forgets arguments, capability and expiry after a result, a refusal, or a disconnect', () => {
+    const h = harness();
+    h.executor.start();
+    act(h.executor, 'done', 'sim.echo', { text: 'hi' }, h.clock.now() + 10_000);
+    expect(heldCount(h.executor)).toBe(0);
+
+    act(h.executor, 'bad', 'sim.echo', { text: 1 }, h.clock.now() + 10_000);
+    act(h.executor, 'missing', 'sim.missing', {}, h.clock.now() + 10_000);
+    expect(heldCount(h.executor)).toBe(0);
+
+    act(h.executor, 'late', 'sim.echo', { text: 'x' }, h.clock.now());
+    expect(h.results).toContainEqual({ actionId: 'late', ok: false, code: 'expired' });
+    expect(heldCount(h.executor)).toBe(0);
+
+    const stopping = harness({ abortEndMs: 40 });
+    stopping.executor.start();
+    act(stopping.executor, 'wait', 'sim.wait', { ms: 5_000 }, stopping.clock.now() + 10_000);
+    act(stopping.executor, 'queued', 'sim.echo', { text: 'q' }, stopping.clock.now() + 10_000);
+    expect(heldCount(stopping.executor)).toBe(2);
+    stopping.executor.stop();
+    expect(heldCount(stopping.executor)).toBe(1);
+    stopping.clock.advance(40);
+    stopping.timers.advance(40);
+    expect(stopping.results).toContainEqual({ actionId: 'wait', ok: false, code: 'stopped' });
+    expect(heldCount(stopping.executor)).toBe(0);
+
+    act(h.executor, 'run-2', 'sim.wait', { ms: 5_000 }, h.clock.now() + 10_000);
+    act(h.executor, 'queued-2', 'sim.echo', { text: 'q2' }, h.clock.now() + 10_000);
+    h.executor.disconnect();
+    expect(heldCount(h.executor)).toBe(0);
+  });
+
+  it('leaves nothing held after 10,000 refused actions', () => {
+    const h = harness();
+    h.executor.start();
+    for (let index = 0; index < 10_000; index += 1) {
+      act(h.executor, `refuse-${index}`, 'sim.echo', { text: 1 }, h.clock.now() + 10_000);
+    }
+    expect(h.results).toHaveLength(10_000);
+    expect(heldCount(h.executor)).toBe(0);
   });
 
   it('lets sim.wait run for up to 60 seconds and reports progress', () => {

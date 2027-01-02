@@ -70,12 +70,23 @@ function readStored(stateDir: string): { kind: 'missing' } | { kind: 'ok'; value
   }
 }
 
+function syncFolder(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fd = openSync(dir, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function saveNumber(stateDir: string, brainNumber: number): void {
   mkdirSync(stateDir, { recursive: true });
   const temporary = tempPath(stateDir);
   writeFileSync(temporary, `${brainNumber}\n`);
   syncFile(temporary);
   renameSync(temporary, filePath(stateDir));
+  syncFolder(stateDir);
 }
 
 export function openBrainNumberStore(stateDir: string): BrainNumberStore {
@@ -104,6 +115,9 @@ export function openBrainNumberStore(stateDir: string): BrainNumberStore {
           reason: 'lower',
           error: `This brain number ${brainNumber} is lower than the last accepted number ${stored.value}.`,
         };
+      }
+      if (stored.kind === 'ok' && brainNumber === stored.value) {
+        return { ok: true, brainNumber };
       }
       try {
         saveNumber(stateDir, brainNumber);

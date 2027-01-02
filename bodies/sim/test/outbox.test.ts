@@ -75,7 +75,7 @@ describe('sim outbox', () => {
   it('sends user_stop, then results, then pings, then everything else', () => {
     const h = harness();
     h.outbox.enqueue(hello());
-    h.outbox.enqueue(progress('act-1', 'working'));
+    h.outbox.enqueue(progress('act-2', 'working'));
     h.outbox.enqueue(ping(1));
     h.outbox.enqueue(result('act-1'));
     h.outbox.enqueue(userStop());
@@ -83,14 +83,25 @@ describe('sim outbox', () => {
     expect(h.sent.map((message) => message.t)).toEqual(['user_stop', 'result', 'ping', 'hello', 'progress']);
   });
 
+  it('drops waiting progress for an action when its result is sent', () => {
+    const h = harness({ backedUp: true });
+    h.outbox.enqueue(progress('act-1', 'working'));
+    h.outbox.enqueue(progress('act-2', 'other'));
+    h.outbox.enqueue(result('act-1'));
+    h.setBackedUp(false);
+    h.outbox.flush();
+    expect(h.sent).toEqual([result('act-1'), progress('act-2', 'other')]);
+    expect(h.outbox.waitingProgress()).toEqual([]);
+  });
+
   it('lets a result queued behind progress go next', () => {
     const h = harness({ backedUp: true });
-    for (let index = 0; index < 50; index += 1) h.outbox.enqueue(progress('act-1', `n-${index}`));
+    for (let index = 0; index < 50; index += 1) h.outbox.enqueue(progress('act-2', `n-${index}`));
     h.outbox.enqueue(result('act-1'));
     h.setBackedUp(false);
     h.outbox.flush();
     expect(h.sent[0]).toEqual(result('act-1'));
-    expect(h.sent[1]).toEqual(progress('act-1', 'n-49'));
+    expect(h.sent[1]).toEqual(progress('act-2', 'n-49'));
   });
 
   it('never drops results or user_stop while connected', () => {
@@ -107,14 +118,14 @@ describe('sim outbox', () => {
 
   it('does not let progress hold back other messages when the brain reads slowly', () => {
     const h = harness({ backedUp: true });
-    for (let index = 0; index < 100; index += 1) h.outbox.enqueue(progress('act-1', `n-${index}`));
+    for (let index = 0; index < 100; index += 1) h.outbox.enqueue(progress('act-2', `n-${index}`));
     h.outbox.enqueue(ping(3));
     h.outbox.enqueue(hello());
     h.outbox.enqueue(result('act-1'));
     h.outbox.enqueue(userStop());
     h.outbox.flush();
     expect(h.sent.map((message) => message.t)).toEqual(['user_stop', 'result', 'ping', 'hello']);
-    expect(h.outbox.waitingProgress()).toEqual([progress('act-1', 'n-99')]);
+    expect(h.outbox.waitingProgress()).toEqual([progress('act-2', 'n-99')]);
   });
 
   it('clears everything on disconnect and keeps nothing for the next connection', () => {

@@ -76,6 +76,7 @@ export type Executor = {
   stop(): void;
   disconnect(): void;
   close(): void;
+  heldCount(): number;
 };
 
 const leftoverSchema = z.strictObject({
@@ -150,9 +151,16 @@ export function createExecutor(options: ExecutorOptions): Executor {
     }
   };
 
+  const forget = (actionId: string) => {
+    pendingCapability.delete(actionId);
+    pendingArgs.delete(actionId);
+    expires.delete(actionId);
+    details.delete(actionId);
+  };
+
   const emitResult = (result: ExecutorResult) => {
     remember(result);
-    expires.delete(result.actionId);
+    forget(result.actionId);
     options.onResult(result);
   };
 
@@ -277,7 +285,6 @@ export function createExecutor(options: ExecutorOptions): Executor {
       else if (effect.type === 'abort') abortWork(effect.actionId);
       else if (effect.type === 'result') {
         const detail = details.get(effect.actionId);
-        details.delete(effect.actionId);
         emitResult(
           resultOf(
             effect.actionId,
@@ -384,6 +391,14 @@ export function createExecutor(options: ExecutorOptions): Executor {
         options.onResult(previous);
         return;
       }
+      if (
+        pendingCapability.has(act.actionId) ||
+        pendingArgs.has(act.actionId) ||
+        expires.has(act.actionId) ||
+        work?.actionId === act.actionId
+      ) {
+        return;
+      }
       const capability = findCapability(act.capability);
       if (!capability) {
         emitResult(resultOf(act.actionId, false, 'unsupported'));
@@ -406,10 +421,19 @@ export function createExecutor(options: ExecutorOptions): Executor {
     disconnect() {
       if (closed) return;
       send({ type: 'disconnect' });
+      for (const actionId of [...pendingCapability.keys(), ...pendingArgs.keys(), ...expires.keys()]) {
+        if (work?.actionId === actionId) continue;
+        forget(actionId);
+      }
     },
     close() {
       closed = true;
       clearTimer();
+    },
+    heldCount() {
+      const ids = new Set<string>([...pendingCapability.keys(), ...pendingArgs.keys(), ...expires.keys()]);
+      if (work) ids.add(work.actionId);
+      return ids.size;
     },
   };
 }

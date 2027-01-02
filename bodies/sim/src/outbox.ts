@@ -48,7 +48,13 @@ export function createOutbox(options: OutboxOptions): Outbox {
     },
     flush() {
       if (!sendQueue(stops)) return;
-      if (!sendQueue(results)) return;
+      while (results.length > 0) {
+        const next = results[0];
+        if (!next) break;
+        if (!options.send(next)) return;
+        results.shift();
+        if (next.t === 'result') progress.delete(next.actionId);
+      }
       if (!sendQueue(pings)) return;
       if (!sendQueue(rest)) return;
       if (options.backedUp()) return;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -43,6 +43,20 @@ describe('brain number', () => {
     expect(second.highest()).toBe(5);
     expect(second.accept(4).ok).toBe(false);
     expect(second.accept(5)).toEqual({ ok: true, brainNumber: 5 });
+  });
+
+  it('accepts an equal number without saving the file again', async () => {
+    const dir = tempDir();
+    const store = openBrainNumberStore(dir);
+    expect(store.accept(7)).toEqual({ ok: true, brainNumber: 7 });
+    const file = path.join(dir, BRAIN_NUMBER_FILE);
+    const before = statSync(file);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.accept(7)).toEqual({ ok: true, brainNumber: 7 });
+    const after = statSync(file);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.size).toBe(before.size);
+    expect(readFileSync(file, 'utf8')).toMatch(/7/);
   });
 
   it('refuses every brain with a clear error when the file is damaged, and never resets by itself', () => {
