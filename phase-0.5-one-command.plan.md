@@ -303,6 +303,12 @@ $env:OLLAMA_HOST='127.0.0.1:11434'; & "$env:LOCALAPPDATA\driver-speedtest\ollama
 
 Later batches wait for a separate OK.
 
+## Repair history, 2 January 2027
+
+Batch 2 landed a desktop body that still could not be trusted on this PC. Production defaults returned the approved Notepad package, publisher and `Notepad.exe` from code, opened `notepad.exe` by name, and treated window `0` as success. The reader took the first Notepad window, filled missing facts with defaults, and started PowerShell on the first read. The adapter ignored `isError`, had no call timeout, and left waiting calls hanging after the process died. Tests used an in-process fake, so they never proved that stop ends a real process. `stop()` did not cover a lost brain, expiry or close, and abort only set `AbortSignal`. Typing was one `typeText` call, not grouped `run_steps`. The crash record was never written, and leftover cleanup used no-op process lookup. The fact store never forgot finished actions. The skill saved the model's copy of the name and text, so capitals, numbers and symbols could change, and a name or text that was only filler still passed.
+
+This repair batch fixes those faults. It does not finish Phase 0.5: the command window, timing split, 20 varied runs and the real groceries command are still open. Until a later OK, this PC may open test Notepad windows for reading only.
+
 ## Tasks
 
 Each task touches at most five files, except task 0, which is a move, and except where the batch 2 fact and observe rules need more files. `pnpm-lock.yaml` changes with any install and is not counted. Every task ends with typecheck, lint and tests passing, then a commit. While working, run only the test files being changed. Batch 2 starts with one commit of the batch 1 fixes.

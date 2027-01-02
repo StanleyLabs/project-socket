@@ -27,6 +27,22 @@ function executablePath(explicit?: string): string {
   return configured && configured !== '' ? configured : DEFAULT_EXE;
 }
 
+function spawnDriver(executable: string, manifest: string) {
+  const script = executable.endsWith('.mjs') || executable.endsWith('.js');
+  return spawn(script ? process.execPath : executable, script ? [executable, 'mcp', '--direct', '--text-only'] : ['mcp', '--direct', '--text-only'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false',
+      CUA_TELEMETRY: '0',
+      CUA_DRIVER_RS_UPDATE_CHECK: 'false',
+      CUA_DRIVER_PERMISSION_MODE: 'bounded',
+      CUA_DRIVER_CAPABILITY_MANIFEST_FILE: manifest,
+      CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED: '1',
+    },
+  });
+}
+
 function writeManifest(window: AllowedWindow): string {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'cua-manifest-'));
   const file = path.join(folder, 'manifest.json');
@@ -74,18 +90,7 @@ class CuaDriver implements Driver {
       throw new Error(`The Cua Driver executable is missing: ${this.executable}`);
     }
     const manifest = writeManifest(window);
-    const child = spawn(this.executable, ['mcp', '--direct', '--text-only'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false',
-        CUA_TELEMETRY: '0',
-        CUA_DRIVER_RS_UPDATE_CHECK: 'false',
-        CUA_DRIVER_PERMISSION_MODE: 'bounded',
-        CUA_DRIVER_CAPABILITY_MANIFEST_FILE: manifest,
-        CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED: '1',
-      },
-    });
+    const child = spawnDriver(this.executable, manifest);
     this.child = child;
     this.window = window;
     this.startedAt = Date.now();
