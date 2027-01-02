@@ -725,6 +725,29 @@ describe('sim client', () => {
     expect(stop).toMatchObject({ t: 'user_stop', source: 'voice' });
   });
 
+  it('floods progress for the running action until the work ends', async () => {
+    const fake = await startFakeBrain();
+    startClient({ url: fake.url, switches: { floodProgress: true } });
+    await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'ping');
+    fake.send(
+      JSON.stringify({
+        t: 'act',
+        actionId: 'flood-wait',
+        capability: 'sim.wait',
+        args: { ms: 400 },
+        expiresAt: Date.now() + 10_000,
+      }),
+    );
+    await waitFor(
+      () => fake.received.filter((text) => text.includes('"flood-wait"') && text.includes('"progress"')).length >= 20,
+      'progress flood',
+    );
+    await waitFor(() => fake.received.some((text) => text.includes('"flood-wait"') && text.includes('"result"')), 'wait result');
+    const after = fake.received.filter((text) => text.includes('"flood-wait"') && text.includes('"progress"')).length;
+    await sleep(50);
+    expect(fake.received.filter((text) => text.includes('"flood-wait"') && text.includes('"progress"')).length).toBe(after);
+  });
+
   it('does not keep results or progress from the old connection', async () => {
     const fake = await startFakeBrain();
     const client = startClient({ url: fake.url, switches: { abortEndMs: 200 } });

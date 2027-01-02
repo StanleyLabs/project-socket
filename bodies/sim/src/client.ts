@@ -1,10 +1,12 @@
 // Connects the sim executor, clock, brain number and outbox to the brain.
 // Test switches are options here. They are never protocol messages.
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { PROTOCOL_VERSION, decodeBrainToBody, type BodyToBrain } from 'protocol';
 import { createBodyClock } from './brain-clock.ts';
 import { openBrainNumberStore } from './brain-number.ts';
 import { SIM_CAPABILITIES } from './capabilities.ts';
-import { createExecutor, type Executor, type ExecutorResult } from './executor.ts';
+import { createExecutor, RECORD_NAME, type Executor, type ExecutorResult } from './executor.ts';
 import { createOutbox, type Outbox } from './outbox.ts';
 
 export const PING_EVERY_MS = 2_000;
@@ -32,6 +34,7 @@ export type ClientSwitches = {
   duplicateResult?: boolean;
   withholdResult?: boolean;
   clockOffsetMs?: number;
+  floodProgress?: boolean;
 };
 
 export type SimClientOptions = {
@@ -122,6 +125,8 @@ export function startSimClient(options: SimClientOptions): SimClient {
   let reconnectTimer: TimerHandle | undefined;
   let readyWaiters: Array<() => void> = [];
   let pendingStop: { source: 'voice' | 'key' | 'mouse' | 'button'; at: number } | undefined;
+  let floodActionId: string | undefined;
+  let floodTimer: TimerHandle | undefined;
 
   const clear = (handle: TimerHandle | undefined): undefined => {
     if (handle !== undefined) timers.clearTimeout(handle);
@@ -177,6 +182,36 @@ export function startSimClient(options: SimClientOptions): SimClient {
     enqueue({ t: 'user_stop', source: pending.source });
   };
 
+  const stopFlood = () => {
+    floodActionId = undefined;
+    floodTimer = clear(floodTimer);
+  };
+
+  const runningActionId = (): string | undefined => {
+    const file = path.join(options.stateDir, RECORD_NAME);
+    if (!existsSync(file)) return undefined;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { actionId?: unknown };
+      return typeof parsed.actionId === 'string' ? parsed.actionId : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const startFlood = (actionId: string) => {
+    if (!switches.floodProgress) return;
+    if (runningActionId() !== actionId) return;
+    stopFlood();
+    floodActionId = actionId;
+    const tick = () => {
+      floodTimer = undefined;
+      if (closed || floodActionId !== actionId || !welcomed) return;
+      enqueue({ t: 'progress', actionId, label: 'flood', state: 'active' });
+      floodTimer = timers.setTimeout(tick, 0);
+    };
+    tick();
+  };
+
   const latestNow = (): number => {
     const latest = clock.latestNow();
     return (latest ?? 0) + (switches.clockOffsetMs ?? 0);
@@ -184,6 +219,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
 
   const sendResult = (result: ExecutorResult) => {
     print(`action ${result.actionId} ${result.ok ? 'ok' : (result.code ?? 'failed')}`);
+    if (floodActionId === result.actionId) stopFlood();
     if (switches.withholdResult) return;
     const message: BodyToBrain = {
       t: 'result',
@@ -240,6 +276,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
     pingTimer = clear(pingTimer);
     pongTimer = clear(pongTimer);
     progressTimer = clear(progressTimer);
+    stopFlood();
     welcomed = false;
     connectionMeasured = false;
     reachedFirstPong = false;
@@ -364,6 +401,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
         args: message.args,
         expiresAt: message.expiresAt,
       });
+      startFlood(message.actionId);
     }
   };
 
@@ -443,6 +481,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
       handshakeTimer = clear(handshakeTimer);
       pingTimer = clear(pingTimer);
       pongTimer = clear(pongTimer);
+      stopFlood();
       executor.stop();
       flush();
       const started = performance.now();
