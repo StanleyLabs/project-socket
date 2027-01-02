@@ -85,6 +85,97 @@ describe('default.cedar', () => {
   });
 });
 
+const NOTEPAD = {
+  packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
+  publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+  program: 'Notepad.exe',
+  window: 'win-1',
+  windowClass: 'Notepad',
+  windowTitle: 'groceries.txt - Notepad',
+  controlType: 'ControlType.Document',
+  controlName: 'Text editor',
+  controlClass: 'RichEditD2DPT',
+} as const;
+
+function desktopFacts(effect: string, extra: Record<string, string> = {}) {
+  return { ...NOTEPAD, effect, ...extra };
+}
+
+describe('reviewed Notepad permit', () => {
+  const desktop = {
+    bodyId: 'desktop',
+    bodyKind: 'desktop',
+    declaredRisk: 'safe',
+  } as const;
+
+  it('keeps sim actions safe when desktop permits read fact fields', () => {
+    expectDecision(decide(loadDefault(), request('sim.echo', 'safe')), 'safe');
+  });
+
+  it.each([
+    ['desktop.create_note', { effect: 'create' }],
+    ['desktop.open_note', { ...NOTEPAD, effect: 'open' }],
+    ['desktop.type_note', desktopFacts('type')],
+    ['desktop.save_note', desktopFacts('save')],
+    ['desktop.check_note', desktopFacts('check')],
+  ] as const)('allows %s for the approved tuple', (capability, facts) => {
+    expectDecision(decide(loadDefault(), { ...desktop, capability, facts }), 'safe');
+  });
+
+  it.each([
+    ['packageFamily', 'Other.Package_8wekyb3d8bbwe'],
+    ['publisher', 'CN=Other'],
+    ['program', 'Other.exe'],
+    ['window', ''],
+    ['windowClass', 'OtherWindow'],
+    ['controlType', 'ControlType.Button'],
+    ['controlName', 'File'],
+    ['controlClass', 'OtherClass'],
+  ] as const)('blocks type_note when %s is changed', (key, value) => {
+    expectDecision(
+      decide(loadDefault(), {
+        ...desktop,
+        capability: 'desktop.type_note',
+        facts: desktopFacts('type', { [key]: value }),
+      }),
+      'blocked',
+    );
+  });
+
+  it('allows a different non-empty window ID, which the body rechecks', () => {
+    expectDecision(
+      decide(loadDefault(), {
+        ...desktop,
+        capability: 'desktop.type_note',
+        facts: desktopFacts('type', { window: 'win-other' }),
+      }),
+      'safe',
+    );
+  });
+
+  it('blocks an unnamed control', () => {
+    expectDecision(
+      decide(loadDefault(), {
+        ...desktop,
+        capability: 'desktop.type_note',
+        facts: desktopFacts('type', { controlName: '   ' }),
+      }),
+      'blocked',
+    );
+  });
+
+  it('blocks desktop.unlisted, which has no rule', () => {
+    expectDecision(
+      decide(loadDefault(), {
+        ...desktop,
+        capability: 'desktop.unlisted',
+        facts: desktopFacts('type'),
+      }),
+      'blocked',
+    );
+  });
+});
+
 describe('desktop facts', () => {
   const desktop = {
     bodyId: 'desktop',
