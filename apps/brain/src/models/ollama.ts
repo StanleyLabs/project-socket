@@ -36,9 +36,16 @@ function assertLocalOllamaUrl(url: string): URL {
   return parsed;
 }
 
+function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause;
+  if (cause instanceof Error) return `${error.message} ${cause.message}`;
+  if (typeof cause === 'string') return `${error.message} ${cause}`;
+  return error.message;
+}
+
 function isNotRunning(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.message} ${error.cause ?? ''}` : String(error);
-  return /ECONNREFUSED|fetch failed|not running|ECONNRESET|ENOTFOUND|Cannot connect|bad port/i.test(text);
+  return /ECONNREFUSED|fetch failed|not running|ECONNRESET|ENOTFOUND|Cannot connect|bad port/i.test(errorText(error));
 }
 
 function isTimeout(error: unknown): boolean {
