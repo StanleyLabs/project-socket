@@ -1,0 +1,9 @@
+{
+  "name": "desktop",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "body-kit": "workspace:*",
+    "protocol": "workspace:*"
+  }
+}
