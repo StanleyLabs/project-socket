@@ -64,7 +64,7 @@ todos:
     status: completed
   - id: t21-sim-machine
     content: "Task 21: Sim executor state machine"
-    status: pending
+    status: completed
   - id: t22-sim-executor
     content: "Task 22: Sim executor"
     status: pending

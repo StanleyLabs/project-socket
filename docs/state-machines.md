@@ -155,4 +155,70 @@ back into the project.
 
 ## Sim executor
 
-Added in task 21.
+Code: `bodies/sim/src/executor.machine.ts`
+
+It tracks the fake body's work queue. One copy runs the actions for one
+connection. Its main job is to answer: which action is running, which are
+waiting, and when is it safe to say `hello` again after a disconnect?
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle
+  idle --> running: act accepted
+  running --> idle: workEnded and no valid queued act
+  running --> running: workEnded and next act starts
+  running --> stopping: stop or disconnect while work runs
+  stopping --> idle: workEnded
+```
+
+The machine has no timers. The caller sends `tick` with the current time, and
+every `act` and `workEnded` also carries `now`. An action has expired when
+`now` is equal to or later than `expiresAt`.
+
+| State | Meaning |
+|---|---|
+| `idle` | Nothing is running |
+| `running` | One action is running. Others wait in a queue of at most 100 |
+| `stopping` | Stop or disconnect. Waiting until the running work has really ended |
+
+Good to know:
+
+- One action runs at a time. A full queue answers a new action with code
+  `error`.
+- An action that has expired on arrival or in the queue gets `expired` and
+  never starts.
+- If the running action expires, the machine returns `abort` once. If the
+  work then finishes successfully, the result is success. Otherwise the
+  result is `expired`, and only after `workEnded`.
+- On stop, queued actions get `stopped` at once. The running action is
+  aborted once. Its result waits for `workEnded`. Success is still success.
+- A new action during stopping gets `stopped` and never starts.
+- `abort` is sent at most once per action. The first reason decides the
+  result code, unless the work finished successfully.
+- When work ends, expired queued actions get their results first, then the
+  next valid one starts, in the same step.
+- `workEnded` for any action other than the running one is ignored.
+- The same `actionId` never runs twice. It is ignored while queued or
+  running. After a stored result, that result is sent again. The last 1000
+  endings are remembered.
+- On disconnect, running work is aborted, the queue is cleared, and nothing
+  is sent. New actions are ignored until `ready`. `ready` is returned only
+  when the work has really ended. Interrupted IDs are remembered as ended.
+  After `ready`, the next connection works normally.
+- Every accepted action gets exactly one result, except after a disconnect.
+- The machine only decides. It returns effects such as `start`, `abort`,
+  `result` or `ready`, and the caller carries them out.
+
+### Example: stopping while one action is running and two are waiting
+
+1. The two waiting actions get `stopped` at once, and the running one is
+   aborted.
+2. If that work then reports success, the result is success.
+3. If it does not, the result is `stopped`, and only after the work has
+   ended.
+
+### See it in Stately
+
+Open https://stately.ai/editor, choose New machine, and load
+`executor.machine.ts`. Use it for viewing only. Do not export code from it
+back into the project.

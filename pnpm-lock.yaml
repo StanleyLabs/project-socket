@@ -226,6 +226,12 @@ importers:
         specifier: 8.18.2
         version: 8.18.2
 
+  bodies/sim:
+    dependencies:
+      xstate:
+        specifier: 5.33.5
+        version: 5.33.5
+
   checks/platform:
     dependencies:
       '@cedar-policy/cedar-wasm':
