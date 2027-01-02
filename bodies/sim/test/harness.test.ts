@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   closeHarness,
+  readRecord,
   recordPath,
   startFakeBrainWithoutClock,
   startTestSim,
@@ -49,5 +50,16 @@ describe('harness waits', () => {
     writeFileSync(marker, 'ready');
     await pending;
     expect(existsSync(marker)).toBe(true);
+  });
+
+  it('treats a missing or replaced record as not there yet', () => {
+    const stateDir = tempDir('record-race-');
+    mkdirSync(stateDir, { recursive: true });
+    expect(readRecord(stateDir)).toBeUndefined();
+    writeFileSync(recordPath(stateDir), '{');
+    expect(readRecord(stateDir)).toBeUndefined();
+    rmSync(recordPath(stateDir), { force: true });
+    mkdirSync(recordPath(stateDir));
+    expect(readRecord(stateDir)).toBeUndefined();
   });
 });

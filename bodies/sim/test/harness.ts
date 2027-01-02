@@ -1,7 +1,7 @@
 // Shared end-to-end harness: real brain, real sim, real sockets.
 import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -94,9 +94,16 @@ export async function waitForRecord(stateDir: string, actionId: string, ms = 10_
 }
 
 export function readRecord(stateDir: string): { actionId: string; capability: string } | undefined {
-  const file = recordPath(stateDir);
-  if (!existsSync(file)) return undefined;
-  return JSON.parse(readFileSync(file, 'utf8')) as { actionId: string; capability: string };
+  try {
+    const parsed = JSON.parse(readFileSync(recordPath(stateDir), 'utf8')) as {
+      actionId?: unknown;
+      capability?: unknown;
+    };
+    if (typeof parsed.actionId !== 'string' || typeof parsed.capability !== 'string') return undefined;
+    return { actionId: parsed.actionId, capability: parsed.capability };
+  } catch {
+    return undefined;
+  }
 }
 
 export function writeBrainNumber(stateDir: string, value: string): void {

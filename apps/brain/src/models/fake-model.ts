@@ -1,8 +1,13 @@
 // A language model for tests. It never talks to Ollama or a paid API.
 
+export type ReplySchema = {
+  safeParse(value: unknown): { success: boolean; data?: unknown };
+};
+
 export type ModelRequest = {
   system: string;
   user: string;
+  schema?: ReplySchema;
 };
 
 export type LanguageModel = {

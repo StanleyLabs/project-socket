@@ -1,17 +1,10 @@
 // The only file that talks to Ollama. Calls go through the Vercel AI SDK.
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { generateText, Output } from 'ai';
-import { z } from 'zod';
-import type { LanguageModel, ModelRequest } from './fake-model.ts';
+import type { LanguageModel, ModelRequest, ReplySchema } from './fake-model.ts';
 
 export const MODEL_TIMEOUT_MS = 8_000;
 const LOAD_TIMEOUT_MS = 120_000;
-
-const replySchema = z.strictObject({
-  skill: z.enum(['make_note', 'none']),
-  name: z.string(),
-  text: z.string(),
-});
 
 export type OllamaModel = LanguageModel & {
   load(): Promise<void>;
@@ -36,31 +29,48 @@ function assertLocalOllamaUrl(url: string): URL {
   return parsed;
 }
 
-function errorText(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  const cause = error.cause;
-  if (cause instanceof Error) return `${error.message} ${cause.message}`;
-  if (typeof cause === 'string') return `${error.message} ${cause}`;
-  return error.message;
+function errorText(error: unknown, seen = new Set<unknown>()): string {
+  if (error === null || error === undefined) return '';
+  if (typeof error === 'string') return error;
+  if (typeof error !== 'object') return String(error);
+  if (seen.has(error)) return '';
+  seen.add(error);
+  const record = error as Record<string, unknown>;
+  const parts = [
+    typeof record['name'] === 'string' ? record['name'] : '',
+    typeof record['message'] === 'string' ? record['message'] : '',
+    typeof record['statusCode'] === 'number' ? String(record['statusCode']) : '',
+    typeof record['status'] === 'number' ? String(record['status']) : '',
+    typeof record['responseBody'] === 'string' ? record['responseBody'] : '',
+    errorText(record['cause'], seen),
+    errorText(record['data'], seen),
+    errorText(record['error'], seen),
+  ];
+  return parts.filter((part) => part !== '').join(' ');
 }
 
 function isNotRunning(error: unknown): boolean {
   return /ECONNREFUSED|fetch failed|not running|ECONNRESET|ENOTFOUND|Cannot connect|bad port/i.test(errorText(error));
 }
 
-function isTimeout(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
-  return /timeout|timed out|aborted|AbortError/i.test(text);
+function isMissingModel(error: unknown): boolean {
+  return /not found|404|does not exist|missing/i.test(errorText(error));
 }
 
-function checkReply(text: string): string {
+function cancelledError(): Error {
+  const error = new Error('The model call was cancelled.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function checkReply(text: string, schema: ReplySchema): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
     throw new Error('The model reply is not the schema.');
   }
-  const result = replySchema.safeParse(parsed);
+  const result = schema.safeParse(parsed);
   if (!result.success) throw new Error('The model reply is not the schema.');
   return JSON.stringify(result.data);
 }
@@ -79,23 +89,29 @@ export function createOllamaModel(options: OllamaModelOptions): OllamaModel {
   });
   const languageModel = provider(options.model);
 
-  const call = async (request: ModelRequest, signal: AbortSignal, limitMs: number, structured: boolean) => {
+  const call = async (request: ModelRequest, signal: AbortSignal, limitMs: number) => {
+    const timeout = AbortSignal.timeout(limitMs);
+    const combined = AbortSignal.any([signal, timeout]);
     try {
       const result = await generateText({
         model: languageModel,
         system: request.system,
         prompt: request.user,
-        abortSignal: signal,
+        abortSignal: combined,
         timeout: limitMs,
         maxRetries: 0,
         temperature: 0,
-        ...(structured ? { output: Output.object({ schema: replySchema }) } : {}),
+        ...(request.schema ? { output: Output.object({ schema: request.schema as never }) } : {}),
         providerOptions: { ollama: { reasoningEffort: 'none' } },
       });
       return result.text;
     } catch (error) {
+      if (signal.aborted) throw cancelledError();
       if (isNotRunning(error)) throw new Error('Ollama is not running.');
-      if (signal.aborted || isTimeout(error)) throw new Error('The model call timed out after 8 seconds.');
+      if (isMissingModel(error)) throw new Error(`The model ${options.model} is missing.`);
+      if (timeout.aborted || /timeout|timed out/i.test(errorText(error))) {
+        throw new Error(`The model call timed out after ${Math.round(limitMs / 1000)} seconds.`);
+      }
       throw error;
     }
   };
@@ -103,11 +119,12 @@ export function createOllamaModel(options: OllamaModelOptions): OllamaModel {
   return {
     async load() {
       const signal = new AbortController().signal;
-      await call({ system: 'Load the model.', user: 'ready' }, signal, LOAD_TIMEOUT_MS, false);
+      await call({ system: 'Load the model.', user: 'ready' }, signal, LOAD_TIMEOUT_MS);
     },
     async complete(request, signal) {
-      const text = await call(request, signal, timeoutMs, true);
-      return checkReply(text);
+      const text = await call(request, signal, timeoutMs);
+      if (!request.schema) return text;
+      return checkReply(text, request.schema);
     },
   };
 }

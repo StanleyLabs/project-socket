@@ -6,6 +6,33 @@ import { startBrain, type Brain } from './brain.ts';
 import { readConfig } from './config.ts';
 import { createOllamaModel } from './models/ollama.ts';
 
+export const MODEL_RETRY_MS = 3_000;
+
+export async function loadUntilReady(options: {
+  model: string;
+  load: () => Promise<void>;
+  write: (line: string) => void;
+  retryMs?: number;
+  stopped?: () => boolean;
+}): Promise<void> {
+  const retryMs = options.retryMs ?? MODEL_RETRY_MS;
+  for (;;) {
+    if (options.stopped?.()) return;
+    try {
+      await options.load();
+      if (options.stopped?.()) return;
+      options.write(`Ready ${options.model}`);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      options.write(message.split(/\r?\n/, 1)[0] || 'The model could not be loaded.');
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, retryMs);
+      });
+    }
+  }
+}
+
 const PRINT_LIMIT = 100;
 const CRASH_WAIT_MS = 100;
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
@@ -193,8 +220,12 @@ async function main(): Promise<void> {
   try {
     const config = readConfig();
     const model = createOllamaModel({ url: config.ollamaUrl, model: config.model });
-    await model.load();
-    writeLine(`Ready ${config.model}`);
+    await loadUntilReady({
+      model: config.model,
+      load: () => model.load(),
+      write: writeLine,
+      stopped: () => stopRequested,
+    });
   } catch (error) {
     writeLine(firstSentence(error));
   }

@@ -59,6 +59,47 @@ describe('note schema', () => {
     });
   });
 
+  it('accepts the groceries command when the text comes first', () => {
+    expect(
+      checkSkillReply(GOOD, 'put milk and eggs in a note called groceries'),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'groceries',
+      text: 'milk and eggs',
+    });
+  });
+
+  it('is not sure when make a note is typed alone', () => {
+    expect(checkSkillReply(GOOD, 'make a note')).toEqual({ ok: false, reason: 'not_sure' });
+    expect(checkSkillReply(GOOD, 'Make a note!')).toEqual({ ok: false, reason: 'not_sure' });
+  });
+
+  it('is not sure when the name or text is the instruction itself', () => {
+    expect(
+      checkSkillReply({ skill: 'make_note', name: 'make a note', text: 'milk and eggs' }, COMMAND),
+    ).toEqual({ ok: false, reason: 'not_sure' });
+    expect(
+      checkSkillReply({ skill: 'make_note', name: 'groceries', text: 'make a note' }, COMMAND),
+    ).toEqual({ ok: false, reason: 'not_sure' });
+  });
+
+  it('requires whole words in order, from different parts of the command', () => {
+    expect(checkSkillReply({ ...GOOD, name: 'groc' }, COMMAND)).toEqual({ ok: false, reason: 'not_sure' });
+    expect(checkSkillReply({ ...GOOD, text: 'eggs and milk' }, COMMAND)).toEqual({ ok: false, reason: 'not_sure' });
+    expect(
+      checkSkillReply(
+        { skill: 'make_note', name: 'milk', text: 'milk and eggs' },
+        'make a note called milk that says milk and eggs',
+      ),
+    ).toEqual({
+      ok: true,
+      skill: 'make_note',
+      name: 'milk',
+      text: 'milk and eggs',
+    });
+  });
+
   it('refuses text over 2,000 characters', () => {
     const text = 'a'.repeat(NOTE_TEXT_LIMIT + 1);
     expect(checkSkillReply({ skill: 'make_note', name: 'groceries', text }, `note groceries ${text}`)).toEqual({

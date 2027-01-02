@@ -91,14 +91,23 @@ export function readPersonaName(personaPath: string = defaultPersonaPath): strin
   throw new Error('persona.yaml has no name.');
 }
 
-const cloudModel = /^(gpt-|o[0-9]|claude|gemini|openai|anthropic)/i;
+function modelTag(model: string): string {
+  const colon = model.lastIndexOf(':');
+  return colon === -1 ? '' : model.slice(colon + 1);
+}
+
+function isCloudModel(model: string): boolean {
+  const tag = modelTag(model);
+  if (tag === 'cloud' || tag.endsWith('-cloud')) return true;
+  return model === 'cloud' || model.endsWith('-cloud');
+}
 
 function readModel(value: string | undefined): string {
   const model = value === undefined || value.trim() === '' ? DEFAULT_MODEL : value.trim();
-  if (model.includes('://') || model.includes('/') || cloudModel.test(model)) {
+  if (model.includes('://') || isCloudModel(model)) {
     throw new Error(`MODEL "${model}" is a cloud model. Use a local Ollama model name.`);
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(model)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(model)) {
     throw new Error(`MODEL "${model}" is not a local Ollama model name.`);
   }
   return model;

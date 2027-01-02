@@ -40,10 +40,32 @@ function stripEnds(value: string): string {
     .toLowerCase();
 }
 
-function appearsIn(command: string, value: string): boolean {
-  const needle = stripEnds(value);
-  if (needle === '') return false;
-  return stripEnds(command).includes(needle) || command.toLowerCase().includes(needle);
+function wordsOf(value: string): string[] {
+  const stripped = stripEnds(value);
+  if (stripped === '') return [];
+  return stripped.split(/[^\p{L}\p{N}]+/u).filter((word) => word !== '');
+}
+
+function isInstruction(words: string[]): boolean {
+  return words.length === 3 && words[0] === 'make' && words[1] === 'a' && words[2] === 'note';
+}
+
+function findSpans(haystack: string[], needle: string[]): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  if (needle.length === 0) return spans;
+  for (let index = 0; index <= haystack.length - needle.length; index += 1) {
+    if (needle.every((word, offset) => haystack[index + offset] === word)) {
+      spans.push({ start: index, end: index + needle.length });
+    }
+  }
+  return spans;
+}
+
+function spansApart(
+  left: Array<{ start: number; end: number }>,
+  right: Array<{ start: number; end: number }>,
+): boolean {
+  return left.some((first) => right.some((second) => first.end <= second.start || second.end <= first.start));
 }
 
 export function checkSkillReply(reply: unknown, command: string): SkillCheck {
@@ -53,6 +75,14 @@ export function checkSkillReply(reply: unknown, command: string): SkillCheck {
   const { name, text } = parsed.data;
   if (CONTROL.test(name) || CONTROL.test(text)) return { ok: false, reason: 'control' };
   if (text.length > NOTE_TEXT_LIMIT) return { ok: false, reason: 'too_long' };
-  if (!appearsIn(command, name) || !appearsIn(command, text)) return { ok: false, reason: 'not_sure' };
+  const commandWords = wordsOf(command);
+  const nameWords = wordsOf(name);
+  const textWords = wordsOf(text);
+  if (isInstruction(commandWords) || commandWords.length === 0) return { ok: false, reason: 'not_sure' };
+  if (nameWords.length === 0 || textWords.length === 0) return { ok: false, reason: 'not_sure' };
+  if (isInstruction(nameWords) || isInstruction(textWords)) return { ok: false, reason: 'not_sure' };
+  if (!spansApart(findSpans(commandWords, nameWords), findSpans(commandWords, textWords))) {
+    return { ok: false, reason: 'not_sure' };
+  }
   return { ok: true, skill: 'make_note', name, text };
 }

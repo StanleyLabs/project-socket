@@ -48,10 +48,17 @@ describe('readConfig', () => {
     expect(() => readConfig({ DATA_DIR: dir, PORT: '8123' }, missing)).toThrow(/persona\.yaml/);
   });
 
-  it.each(['gpt-4o', 'claude-3-5-sonnet', 'openai/gpt-4o', 'https://api.openai.com/v1'])(
+  it.each(['qwen3.5:cloud', 'gpt-oss:120b-cloud', 'cloud', 'something-cloud'])(
     'refuses the cloud model name %j',
     (model) => {
       expect(() => readConfig({ DATA_DIR: dir, PORT: '8123', MODEL: model })).toThrow(/MODEL/);
+    },
+  );
+
+  it.each(['gpt-oss:20b', 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL', 'qwen3.5:4b'])(
+    'allows the local model name %j',
+    (model) => {
+      expect(readConfig({ DATA_DIR: dir, PORT: '8123', MODEL: model }).model).toBe(model);
     },
   );
 

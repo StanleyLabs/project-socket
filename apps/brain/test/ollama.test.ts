@@ -2,6 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createOllamaModel, MODEL_TIMEOUT_MS } from '../src/models/ollama.ts';
+import { createScheduler } from '../src/models/scheduler.ts';
+import { skillReplySchema } from '../src/skills/note-schema.ts';
 
 const SYSTEM = 'skills';
 const USER = 'make a note called groceries that says milk and eggs';
@@ -76,7 +78,7 @@ describe('ollama adapter', () => {
     const fake = await startFakeOllama((_body, res) => sendJson(res, GOOD));
     const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
     await model.load();
-    const reply = await model.complete({ system: SYSTEM, user: USER }, new AbortController().signal);
+    const reply = await model.complete({ system: SYSTEM, user: USER, schema: skillReplySchema }, new AbortController().signal);
     expect(reply).toBe(GOOD);
     const chat = [...fake.requests].reverse().find((entry) => {
       const item = entry as { url?: string; body?: { messages?: Array<{ content?: string }> } };
@@ -104,9 +106,9 @@ describe('ollama adapter', () => {
       sendJson(res, GOOD);
     });
     const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
-    await expect(model.complete({ system: SYSTEM, user: USER }, new AbortController().signal)).rejects.toThrow(
-      /8 second|timed out|timeout/i,
-    );
+    await expect(
+      model.complete({ system: SYSTEM, user: USER, schema: skillReplySchema }, new AbortController().signal),
+    ).rejects.toThrow(/8 second|timed out|timeout/i);
   }, MODEL_TIMEOUT_MS + 5_000);
 
   it('refuses a non-local URL', () => {
@@ -116,6 +118,74 @@ describe('ollama adapter', () => {
   it('rejects a reply that is not the schema', async () => {
     const fake = await startFakeOllama((_body, res) => sendJson(res, JSON.stringify({ skill: 'make_note', extra: true })));
     const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
-    await expect(model.complete({ system: SYSTEM, user: USER }, new AbortController().signal)).rejects.toThrow(/schema|JSON|reply/i);
+    await expect(
+      model.complete({ system: SYSTEM, user: USER, schema: skillReplySchema }, new AbortController().signal),
+    ).rejects.toThrow(/schema|JSON|reply/i);
+  });
+
+  it('returns plain text when the request has no schema', async () => {
+    const fake = await startFakeOllama((_body, res) => sendJson(res, 'hello there'));
+    const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
+    await expect(model.complete({ system: SYSTEM, user: USER }, new AbortController().signal)).resolves.toBe('hello there');
+  });
+
+  it('reports a caller cancel separately from a timeout', async () => {
+    const fake = await startFakeOllama(async (_body, res) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      sendJson(res, GOOD);
+    });
+    const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
+    const controller = new AbortController();
+    const pending = model.complete({ system: SYSTEM, user: USER, schema: skillReplySchema }, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(pending).rejects.not.toThrow(/timed out/i);
+  });
+
+  it('names a missing model', async () => {
+    const fake = await startFakeOllama((_body, res) => {
+      res.statusCode = 404;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ error: 'model "qwen3.5:4b" not found, try pulling it first' }));
+    });
+    const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
+    await expect(model.load()).rejects.toThrow(/qwen3\.5:4b/);
+    await expect(model.load()).rejects.toThrow(/missing/i);
+  });
+
+  it('retries a Doer call cancelled by the Talker through the real adapter', async () => {
+    let doerAttempts = 0;
+    const fake = await startFakeOllama(async (body, res) => {
+      const messages = (body as { messages?: Array<{ content?: string }> }).messages ?? [];
+      const user = messages.find((message) => message.content === USER || message.content === 'talk')?.content;
+      if (user === USER) {
+        doerAttempts += 1;
+        if (doerAttempts === 1) {
+          await new Promise<void>((resolve) => {
+            res.once('close', () => resolve());
+            setTimeout(resolve, 2_000);
+          });
+          if (!res.writableEnded) sendJson(res, GOOD);
+          return;
+        }
+      }
+      sendJson(res, user === 'talk' ? 'spoken' : GOOD);
+    });
+    const model = createOllamaModel({ url: fake.url, model: 'qwen3.5:4b' });
+    const scheduler = createScheduler(model);
+    const doer = scheduler.complete({
+      role: 'doer',
+      runId: 'run-1',
+      request: { system: SYSTEM, user: USER, schema: skillReplySchema },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const talker = scheduler.complete({
+      role: 'talker',
+      runId: 'talk-1',
+      request: { system: SYSTEM, user: 'talk' },
+    });
+    await expect(talker).resolves.toBe('spoken');
+    await expect(doer).resolves.toBe(GOOD);
+    expect(doerAttempts).toBe(2);
   });
 });
