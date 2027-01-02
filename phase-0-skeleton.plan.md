@@ -67,7 +67,7 @@ todos:
     status: completed
   - id: t22-sim-executor
     content: "Task 22: Sim executor"
-    status: pending
+    status: completed
   - id: t23-sim-clock
     content: "Task 23: Sim clock measurement and brain number check"
     status: pending
