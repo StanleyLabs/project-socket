@@ -44,6 +44,11 @@ const moduleRules = [
     allows: (file) => isMachine(file) || isMachineTest(file),
     where: '*.machine.ts and *.machine.test.ts',
   },
+  {
+    modules: ['ai', '@ai-sdk/openai-compatible'],
+    allows: onlyIn('apps/brain/src/models/ollama.ts'),
+    where: 'apps/brain/src/models/ollama.ts',
+  },
 ];
 
 const machineBannedModules = ['timers', 'node:timers', 'perf_hooks', 'node:perf_hooks'];

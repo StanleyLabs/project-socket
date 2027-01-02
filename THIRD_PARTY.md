@@ -4,7 +4,9 @@ Direct dependencies of every package in this repository. Versions and licenses w
 
 | Package | Version | License | Job | Link |
 | --- | --- | --- | --- | --- |
+| `@ai-sdk/openai-compatible` | 3.0.112 | Apache-2.0 | Reach Ollama through its OpenAI-compatible API | https://github.com/vercel/ai/tree/main/packages/openai-compatible |
 | `@cedar-policy/cedar-wasm` | 4.16.0 | Apache-2.0 | Permission rules | https://github.com/cedar-policy/cedar |
+| `ai` | 7.1.23 | Apache-2.0 | Model calls | https://github.com/vercel/ai |
 | `@types/node` | 24.19.5 | MIT | TypeScript types for Node | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node |
 | `@types/ws` | 8.18.2 | MIT | TypeScript types for ws | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/ws |
 | `eslint` | 10.17.0 | MIT | Lint | https://eslint.org |

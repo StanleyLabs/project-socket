@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startBrain, type Brain } from './brain.ts';
 import { readConfig } from './config.ts';
+import { createOllamaModel } from './models/ollama.ts';
 
 const PRINT_LIMIT = 100;
 const CRASH_WAIT_MS = 100;
@@ -188,6 +189,15 @@ async function main(): Promise<void> {
   writeLine(`Listening on 127.0.0.1:${brain.port}`);
   writeLine(`Brain number ${brain.brainNumber}`);
   writeLine(`Data folder ${dataDir}`);
+
+  try {
+    const config = readConfig();
+    const model = createOllamaModel({ url: config.ollamaUrl, model: config.model });
+    await model.load();
+    writeLine(`Ready ${config.model}`);
+  } catch (error) {
+    writeLine(firstSentence(error));
+  }
 }
 
 const startedAsProgram =

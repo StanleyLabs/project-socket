@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.112",
     "@cedar-policy/cedar-wasm": "4.16.0",
+    "ai": "7.1.23",
     "protocol": "workspace:*",
     "ws": "8.23.4",
     "xstate": "5.33.5",
