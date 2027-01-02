@@ -19,6 +19,7 @@ import type { BrainEventName } from './events/events.ts';
 import { openActionLog, type ActionLog } from './log/action-log.ts';
 import { createFactStore } from './facts.ts';
 import { loadPolicy } from './policy/cedar.ts';
+import { runMakeNote, type MakeNoteResult } from './skills/make-note.ts';
 import { startBodyServer, type BodyServer, type ServerTimers, type TimerHandle } from './server/server.ts';
 
 export const TICK_MS = 100;
@@ -54,6 +55,7 @@ export type Brain = {
   subscribe<Name extends BrainEventName>(name: Name, handler: EventHandler<Name>): () => void;
   close(): Promise<CloseReport>;
   facts: ReturnType<typeof createFactStore>;
+  makeNote(name: string, text: string): Promise<MakeNoteResult>;
 };
 
 const systemTimers: BrainTimers = {
@@ -366,6 +368,29 @@ export async function startBrain(options: StartBrainOptions): Promise<Brain> {
         return bus.subscribe(name, handler);
       },
       facts,
+      makeNote(name, text) {
+        return runMakeNote(
+          {
+            startRun: () => runs.start(),
+            endRun: (runId) => {
+              runs.end(runId);
+            },
+            request: (runId, bodyId, capability, args, expiresAt) => {
+              if (closing || closed) return refusedClosing();
+              const pending = live.request(runId, bodyId, capability, args, expiresAt);
+              outcomes.add(pending.outcome);
+              void pending.outcome.finally(() => {
+                outcomes.delete(pending.outcome);
+              });
+              return pending;
+            },
+            facts,
+            clock,
+          },
+          name,
+          text,
+        );
+      },
       close() {
         if (closePromise) return closePromise;
         closing = true;
