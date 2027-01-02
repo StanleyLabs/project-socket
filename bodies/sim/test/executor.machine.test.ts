@@ -14,6 +14,7 @@ import {
   type ExecutorSnapshot,
   type ExecutorState,
 } from '../src/executor.machine.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const T0 = 1_800_000_000_000;
 const LATER = T0 + 10_000;
@@ -358,7 +359,8 @@ describe('random event sequences', () => {
     const random = mulberry32(seed);
     const actionIds = ['act-1', 'act-2', 'act-3', 'act-4'];
 
-    for (let sequence = 0; sequence < 10_000; sequence += 1) {
+    const sequences = repeatCount(10_000, 200);
+    for (let sequence = 0; sequence < sequences; sequence += 1) {
       let snapshot = start().snapshot;
       let now = T0;
       const started = new Map<string, number>();

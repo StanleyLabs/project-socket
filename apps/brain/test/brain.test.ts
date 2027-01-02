@@ -19,6 +19,7 @@ import {
   formatCrash,
   printable,
 } from '../src/main.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 import type { TimerHandle } from '../src/server/server.ts';
 
 const SECRET_ARG = 'never-print-this-argument';
@@ -333,7 +334,8 @@ function bodyId128(index: number): string {
 
 async function connectUntilLogError(port: number, stderr: () => string): Promise<void> {
   const sawError = () => /\S/.test(stderr());
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  const attempts = repeatCount(200, 20);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (sawError()) return;
     const bodyId = bodyId128(attempt);
     if (bodyId.length !== 128) throw new Error(`body ID must be 128 characters, got ${bodyId.length}`);
@@ -342,7 +344,7 @@ async function connectUntilLogError(port: number, stderr: () => string): Promise
     await waitFor(() => body.socket.readyState === WebSocket.CLOSED, `close body ${attempt}`, 5_000);
   }
   if (!sawError()) {
-    throw new Error('stderr never showed an error after connecting and closing 200 bodies');
+    throw new Error(`stderr never showed an error after connecting and closing ${attempts} bodies`);
   }
 }
 
@@ -769,7 +771,8 @@ describe('main.ts', () => {
   });
 
   it.skipIf(process.platform === 'win32')('closes cleanly when SIGINT is sent the moment Listening appears', async () => {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    const attempts = repeatCount(20, 3);
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       const dir = tempDir(`brain-sigint-listen-${attempt}-`);
       const proc = spawnMain({ DATA_DIR: dir, PORT: '0' });
       const started = Date.now();

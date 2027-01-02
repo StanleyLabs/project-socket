@@ -14,6 +14,7 @@ import {
   type ConnectionSnapshot,
   type ConnectionState,
 } from '../src/server/connection.machine.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const T0 = 1_000;
 const BEFORE_DEADLINE = T0 + STOP_WAIT_MS - 1;
@@ -497,7 +498,8 @@ describe('random event sequences', () => {
     const random = mulberry32(seed);
     const actionIds = ['act-1', 'act-2', 'act-3', 'missing'];
 
-    for (let sequence = 0; sequence < 10_000; sequence += 1) {
+    const sequences = repeatCount(10_000, 200);
+    for (let sequence = 0; sequence < sequences; sequence += 1) {
       let snapshot = start().snapshot;
       let sawHeldOrClosed = false;
       let brainTime = T0;

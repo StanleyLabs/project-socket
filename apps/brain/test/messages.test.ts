@@ -20,6 +20,7 @@ import {
   type ServerTimers,
   type TimerHandle,
 } from '../src/server/server.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const SECRET = 'hunter2-secret-messages';
 const BRAIN_NUMBER = 1;
@@ -839,7 +840,8 @@ describe('flood fairness', () => {
     const worker = await connectClient(harness!.url());
     await openBody(worker, 'worker-body');
     const times: number[] = [];
-    for (let round = 0; round < 20; round += 1) {
+    const rounds = repeatCount(20, 3);
+    for (let round = 0; round < rounds; round += 1) {
       const actionId = `work-${round}`;
       await sendActAndReceive(worker, 'worker-body', actionId);
       const started = Date.now();
@@ -859,7 +861,7 @@ describe('flood fairness', () => {
       expect((await pong).t).toBe('pong');
     }
     const slowest = Math.max(...times);
-    console.log(`slowest of 20 stops: ${slowest} ms`);
+    console.log(`slowest of ${rounds} stops: ${slowest} ms`);
     expect(slowest).toBeLessThanOrEqual(STOP_BUDGET_MS);
   }, 30_000);
 
@@ -908,7 +910,8 @@ describe('flood fairness', () => {
     const worker = await connectClient(harness!.url());
     await openBody(worker, 'worker-body');
     const times: number[] = [];
-    for (let round = 0; round < 20; round += 1) {
+    const rounds = repeatCount(20, 3);
+    for (let round = 0; round < rounds; round += 1) {
       const started = Date.now();
       worker.send(JSON.stringify({ t: 'user_stop', source: 'key' }));
       await waitFor(() => harness!.stops.length === round + 1, `stop ${round}`, 1_000);
@@ -920,7 +923,7 @@ describe('flood fairness', () => {
       expect((await pong).t).toBe('pong');
     }
     const slowest = Math.max(...times);
-    console.log(`slowest of 20 stops during three floods: ${slowest} ms`);
+    console.log(`slowest of ${rounds} stops during three floods: ${slowest} ms`);
     expect(slowest).toBeLessThanOrEqual(STOP_BUDGET_MS);
   }, 30_000);
 

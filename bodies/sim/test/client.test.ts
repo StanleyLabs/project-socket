@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startBrain, type Brain } from '../../../apps/brain/src/brain.ts';
 import { BRAIN_NUMBER_FILE } from '../src/brain-number.ts';
-import { assertLocalBrainUrl, startSimClient, type SimClient } from '../src/client.ts';
+import { assertLocalBrainUrl, BACKED_UP_BYTES, startSimClient, type SimClient } from '../src/client.ts';
 
 const BODY_ID = 'sim-1';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -469,9 +469,34 @@ describe('sim client', () => {
   }, 12_000);
 
   it('holds progress while the socket is backed up and still sends a result', async () => {
+    let buffered = 0;
     const fake = await startFakeBrain();
-    startClient({ url: fake.url, switches: { abortEndMs: 2_000 } });
+    const client = startClient({
+      url: fake.url,
+      switches: { floodProgress: true, bufferedAmount: () => buffered },
+    });
     await waitFor(() => fake.received.some((text) => text.includes('"ping"')), 'ping');
+    buffered = BACKED_UP_BYTES + 1;
+    for (let index = 0; index < 3; index += 1) {
+      fake.send(
+        JSON.stringify({
+          t: 'act',
+          actionId: `echo-${index}`,
+          capability: 'sim.echo',
+          args: { text: 'ok' },
+          expiresAt: Date.now() + 15_000,
+        }),
+      );
+    }
+    await waitFor(
+      () =>
+        [0, 1, 2].every((index) =>
+          fake.received.some((text) => text.includes(`"echo-${index}"`) && text.includes('"result"')),
+        ),
+      'echo results while backed up',
+    );
+    client.userStop('key');
+    await waitFor(() => fake.received.some((text) => text.includes('"user_stop"')), 'user_stop while backed up');
     fake.send(
       JSON.stringify({
         t: 'act',
@@ -481,35 +506,14 @@ describe('sim client', () => {
         expiresAt: Date.now() + 15_000,
       }),
     );
-    await waitFor(() => fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"progress"')), 'wait progress');
-    fake.pause();
-    const sendEcho = (index: number) => {
-      fake.send(
-        JSON.stringify({
-          t: 'act',
-          actionId: `flood-${index}`,
-          capability: 'sim.echo',
-          args: { text: 'x'.repeat(500) },
-          expiresAt: Date.now() + 15_000,
-        }),
-      );
-    };
-    for (let index = 0; index < 20_000; index += 1) sendEcho(index);
-    fake.send(JSON.stringify({ t: 'stop', reason: 'hold' }));
-    for (let index = 20_000; index < 25_000; index += 1) sendEcho(index);
-    await sleep(50);
-    fake.resume();
+    await sleep(80);
+    expect(fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"progress"'))).toBe(false);
+    buffered = 0;
     await waitFor(
-      () => fake.received.some((text) => text.includes('"hold-wait"') && text.includes('"failed"')),
+      () => fake.received.filter((text) => text.includes('"hold-wait"') && text.includes('"progress"')).length >= 3,
       'held progress',
-      5_000,
     );
-    const progressAt = fake.received.findIndex((text) => text.includes('"hold-wait"') && text.includes('"failed"'));
-    const lastFlood = fake.received.findLastIndex((text) => text.includes('"flood-') && text.includes('"result"'));
-    expect(lastFlood).toBeGreaterThan(-1);
-    expect(progressAt).toBeGreaterThan(lastFlood);
-    expect(fake.received.some((text) => text.includes('"flood-') && text.includes('"result"'))).toBe(true);
-  }, 15_000);
+  });
 
   it('lets a user_stop or last result leave for up to 100 ms before closing', async () => {
     const fake = await startFakeBrain();

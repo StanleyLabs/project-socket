@@ -27,6 +27,7 @@ import {
   type ServerTimers,
   type TimerHandle,
 } from '../src/server/server.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const SECRET = 'hunter2-secret-handshake';
 const BRAIN_NUMBER = 1;
@@ -968,18 +969,19 @@ describe('incomplete requests', () => {
 
 describe('shutdown and leftovers', () => {
   it('leaves nothing behind after 100 quick connects and disconnects', async () => {
+    const count = repeatCount(100, 10);
     const sockets: WebSocket[] = [];
-    for (let index = 0; index < 100; index += 1) {
+    for (let index = 0; index < count; index += 1) {
       const socket = await connectClient(harness!.url());
       sockets.push(socket);
       await openBody(socket, `body-${index}`);
       socket.close();
       await expectClosed(socket);
     }
-    await waitFor(() => harness!.disconnected.length === 100, '100 disconnects');
+    await waitFor(() => harness!.disconnected.length === count, `${count} disconnects`);
     expect(sockets.every((socket) => socket.readyState === WebSocket.CLOSED)).toBe(true);
-    expect(harness!.connected).toHaveLength(100);
-    expect(harness!.disconnected).toHaveLength(100);
+    expect(harness!.connected).toHaveLength(count);
+    expect(harness!.disconnected).toHaveLength(count);
     expect(harness!.timers.pendingCount()).toBe(0);
 
     const reused = await connectClient(harness!.url());

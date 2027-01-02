@@ -35,6 +35,7 @@ export type ClientSwitches = {
   withholdResult?: boolean;
   clockOffsetMs?: number;
   floodProgress?: boolean;
+  bufferedAmount?: () => number;
 };
 
 export type SimClientOptions = {
@@ -157,9 +158,14 @@ export function startSimClient(options: SimClientOptions): SimClient {
     }
   };
 
+  const bufferedBytes = (): number => {
+    if (switches.bufferedAmount) return switches.bufferedAmount();
+    return socket?.bufferedAmount ?? 0;
+  };
+
   const flush = () => {
     outbox.flush();
-    if (socket && socket.readyState === WebSocket.OPEN && socket.bufferedAmount > BACKED_UP_BYTES) {
+    if (socket && socket.readyState === WebSocket.OPEN && bufferedBytes() > BACKED_UP_BYTES) {
       progressTimer = clear(progressTimer);
       progressTimer = timers.setTimeout(() => {
         progressTimer = undefined;
@@ -235,7 +241,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
   const outbox: Outbox = createOutbox({
     send: sendRaw,
     backedUp() {
-      return !socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > BACKED_UP_BYTES;
+      return !socket || socket.readyState !== WebSocket.OPEN || bufferedBytes() > BACKED_UP_BYTES;
     },
   });
 
@@ -485,7 +491,7 @@ export function startSimClient(options: SimClientOptions): SimClient {
       executor.stop();
       flush();
       const started = performance.now();
-      while (socket && socket.bufferedAmount > 0 && performance.now() - started < EXIT_WAIT_MS) {
+      while (socket && bufferedBytes() > 0 && performance.now() - started < EXIT_WAIT_MS) {
         await new Promise((resolve) => timers.setTimeout(() => resolve(undefined), 10));
       }
       progressTimer = clear(progressTimer);

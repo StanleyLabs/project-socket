@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { z } from 'zod';
 import { DataFolderError, openDataFolder, type DataFolder } from '../src/data-folder.ts';
 import { database, walFormat, withNumber } from './data-folder-helper.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 // ---------------------------------------------------------------------------
 // Separate processes
@@ -252,7 +253,8 @@ describe('interrupted first start', () => {
 describe('lock between processes', () => {
   it('lets exactly one of eight brains win, every time', async () => {
     const racers = await Promise.all(Array.from({ length: 8 }, startBrain));
-    for (let round = 0; round < 6; round++) {
+    const rounds = repeatCount(6, 2);
+    for (let round = 0; round < rounds; round++) {
       const target = path.join(root, `round-${round}`);
       const kind = round % 3;
       if (kind > 0) mkdirSync(target);
@@ -318,9 +320,10 @@ describe('lock between processes', () => {
   }, SLOW);
 
   it('starts by itself after 50 force-quits at random moments', async () => {
-    for (let i = 0; i < 50; i++) {
+    const crashes = repeatCount(50, 3);
+    for (let i = 0; i < crashes; i++) {
       const target = path.join(root, `crash-${i}`);
-      const firstStart = i < 25;
+      const firstStart = i < Math.floor(crashes / 2);
       let expected = 1;
       if (!firstStart) {
         mkdirSync(target);

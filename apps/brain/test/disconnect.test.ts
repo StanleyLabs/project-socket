@@ -12,6 +12,7 @@ import { ActionLogError, openActionLog, type ActionLog, type LogEntry, type NewL
 import { loadPolicy } from '../src/policy/cedar.ts';
 import { createDispatcher, type BodyLink, type BodyLookup, type RequestResult } from '../src/actions/dispatcher.ts';
 import { startBodyServer, type BodyServer } from '../src/server/server.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 type Act = Extract<BrainToBody, { t: 'act' }>;
 type ResultMessage = Extract<BodyToBrain, { t: 'result' }>;
@@ -582,7 +583,8 @@ describe('disconnect', () => {
       await connect(`body-${i + 1}`);
     }
 
-    for (let step = 0; step < 80; step += 1) {
+    const steps = repeatCount(80, 16);
+    for (let step = 0; step < steps; step += 1) {
       const bodyId = `body-${1 + Math.floor(random() * bodyCount)}`;
       const roll = random();
       if (!sockets.has(bodyId)) {

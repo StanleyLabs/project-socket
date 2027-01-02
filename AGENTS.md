@@ -97,6 +97,7 @@ docs/PLAN.md needs, before planning the rest.
 
 ## Done means
 - While working, run only the test files you are changing. Run typecheck, lint and all tests once, at the end. If the same problem is not fixed after three tries, stop and explain it.
+- Run pnpm test locally. GitHub runs pnpm test:full. Run the full tests here only when you change something they repeat.
 - Run typecheck, lint and tests one after another, never at the same time.
 - Typecheck, lint and tests pass, and you show me the output.
 - New behavior has a test that fails without the change.

@@ -79,10 +79,10 @@ todos:
     status: completed
   - id: t26-e2e
     content: "Task 26: End-to-end - done-when lines"
-    status: pending
+    status: completed
   - id: t27-e2e-failures
     content: "Task 27: End-to-end - failures"
-    status: pending
+    status: completed
   - id: t28-demo
     content: "Task 28: pnpm demo"
     status: pending

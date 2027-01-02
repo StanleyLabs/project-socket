@@ -13,6 +13,7 @@ import {
   type ActionSnapshot,
   type ActionState,
 } from '../src/actions/action.machine.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const CHECK_CODE = 'no_policy';
 const OTHER_CODE = 'error';
@@ -575,7 +576,8 @@ describe('random event sequences', () => {
     console.log(`action machine random seed: ${seed}`);
     const random = mulberry32(seed);
 
-    for (let sequence = 0; sequence < 10_000; sequence += 1) {
+    const sequences = repeatCount(10_000, 200);
+    for (let sequence = 0; sequence < sequences; sequence += 1) {
       let snapshot = start().snapshot;
       let finishCount = 0;
       let sendCount = 0;

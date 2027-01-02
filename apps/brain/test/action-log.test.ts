@@ -25,6 +25,7 @@ import {
   type LogEntry,
   type NewLogEntry,
 } from '../src/log/action-log.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 const dataFolderSrc = fileURLToPath(new URL('../src/data-folder.ts', import.meta.url));
 const actionLogSrc = fileURLToPath(new URL('../src/log/action-log.ts', import.meta.url));
@@ -691,7 +692,8 @@ process.on('disconnect', () => {
 `,
     );
 
-    for (let i = 0; i < 20; i++) {
+    const crashes = repeatCount(20, 2);
+    for (let i = 0; i < crashes; i++) {
       const target = path.join(root, `batch-crash-${i}`);
       mkdirSync(target);
       const child = spawnChild(writer, [target]);
@@ -776,7 +778,8 @@ process.on('disconnect', () => {
 `,
     );
 
-    for (let i = 0; i < 50; i++) {
+    const crashes = repeatCount(50, 3);
+    for (let i = 0; i < crashes; i++) {
       const target = path.join(root, `crash-${i}`);
       mkdirSync(target);
       const child = spawnChild(writer, [target]);
@@ -842,7 +845,8 @@ setInterval(() => {}, 1000);
 `,
     );
 
-    for (let i = 0; i < 100; i++) {
+    const crashes = repeatCount(100, 3);
+    for (let i = 0; i < crashes; i++) {
       const target = path.join(root, `first-${i}`);
       mkdirSync(target);
       const child = spawnChild(starter, [target]);
@@ -883,7 +887,8 @@ setInterval(() => {}, 1000);
 `,
     );
 
-    for (let i = 0; i < 8; i++) {
+    const crashes = repeatCount(8, 2);
+    for (let i = 0; i < crashes; i++) {
       const child = spawnChild(opener, [dir]);
       expect(await child.next()).toEqual({ kind: 'locked' });
       await sleep(Math.random() * 30);

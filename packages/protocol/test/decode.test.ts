@@ -9,6 +9,7 @@ import {
   type DecodeError,
   type DecodeResult,
 } from '../src/index.ts';
+import { repeatCount } from '../../../checks/repeat-count.ts';
 
 type Message = Record<string, unknown>;
 type Decoder = (text: string) => DecodeResult<BodyToBrain | BrainToBody>;
@@ -333,13 +334,14 @@ describe.each(directions)('$name', (d) => {
       return performance.now() - started;
     }
 
-    // Warm up, then alternate so a pause hits both. Keep the fastest of 7.
+    // Warm up, then alternate so a pause hits both. Keep the fastest of the repeats.
     function timesOf(small: string, large: string): { small: number; large: number } {
       timeSmall(small);
       timeLarge(large);
       let bestSmall = Infinity;
       let bestLarge = Infinity;
-      for (let run = 0; run < 7; run++) {
+      const runs = repeatCount(7, 2);
+      for (let run = 0; run < runs; run++) {
         bestSmall = Math.min(bestSmall, timeSmall(small));
         bestLarge = Math.min(bestLarge, timeLarge(large));
       }
@@ -425,7 +427,8 @@ describe.each(directions)('$name', (d) => {
         return Math.floor((seed / 2_147_483_648) * n);
       };
       const pieces = ['{', '}', '[', ']', '"', "'", ':', ',', ' ', 't', '\\', '\\u00', '7', word, word.slice(0, 2), '"t":'];
-      for (let i = 0; i < 500; i++) {
+      const samples = repeatCount(500, 50);
+      for (let i = 0; i < samples; i++) {
         const length = next(80);
         const structured = Array.from({ length }, () => pieces[next(pieces.length)]).join('');
         const raw = Array.from({ length }, () => String.fromCharCode(next(0x10000))).join('');
