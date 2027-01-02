@@ -42,7 +42,7 @@ function syncFile(file: string): void {
   }
 }
 
-function damaged(stateDir: string, why: string): BrainNumberAccept {
+function damaged(stateDir: string, why: string): Extract<BrainNumberAccept, { ok: false }> {
   return {
     ok: false,
     reason: 'damaged',

@@ -6,10 +6,10 @@ function clockAt(startMono = 0) {
   const clock = createBodyClock({ monoMs: () => mono });
   return {
     clock,
-    advance(ms: number) {
+    advance: (ms: number) => {
       mono += ms;
     },
-    set(value: number) {
+    set: (value: number) => {
       mono = value;
     },
   };

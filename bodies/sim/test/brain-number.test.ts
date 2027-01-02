@@ -24,11 +24,11 @@ describe('brain number', () => {
     expect(store.accept(3)).toEqual({ ok: true, brainNumber: 3 });
     expect(store.accept(3)).toEqual({ ok: true, brainNumber: 3 });
     expect(store.accept(4)).toEqual({ ok: true, brainNumber: 4 });
-    expect(store.accept(2)).toEqual({
-      ok: false,
-      reason: 'lower',
-      error: expect.stringMatching(/lower|older|brain number/i),
-    });
+    const refused = store.accept(2);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) throw new Error('a lower brain number was accepted');
+    expect(refused.reason).toBe('lower');
+    expect(refused.error).toMatch(/lower|older|brain number/i);
     expect(store.highest()).toBe(4);
   });
 
