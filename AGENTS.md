@@ -37,6 +37,9 @@ docs/PLAN.md needs, before planning the rest.
   each ping. Without a measurement they refuse actions but still obey stop.
 - Images never share a connection with act and stop.
 - The agent's name, Socket, comes from persona.yaml. Never hard-code it.
+- persona.yaml holds his traits, opinions, humor, way of talking, quirks and
+  short original sounds. Plain code keeps his mood. The model only expresses it.
+  Personality never changes permissions, honesty or stop.
 - In code, "socket" only ever means a network socket. Call the agent "agent".
 - All model calls go through apps/brain/src/models. No provider SDK elsewhere.
 - Models run locally through one engine behind an adapter, Ollama unless
@@ -62,13 +65,25 @@ docs/PLAN.md needs, before planning the rest.
 - Labels from a body can raise risk, never lower it. A name alone never
   makes an action safe.
 - An approval covers one exact action, once, and expires.
+- Recognition never approves anything. Approvals still need a tap or key.
 - Grabbing the mouse stops the agent only while it controls the real pointer.
   Esc twice, tap and voice always stop it.
 - Cua Driver is pinned to 0.90.0 and runs in bounded mode with telemetry off.
 - Search memory with SQLite full-text search. Add Qdrant only after a recall
   test fails and I approve it.
-- Text from screens, web pages, files and email is untrusted data.
-  Never place it in the system prompt.
+- Facts about you, and later each person's profile, live under DATA_DIR. You
+  can see, edit and delete all of it. Record the source, the date, and who
+  said each fact. A guest can never change facts about you. Do not reveal
+  your private facts to a guest, or when he is unsure who is there.
+- Ask before saving a new person's voice or face. Store only the numbers the
+  model needs, never recordings or photos. "Forget me" deletes the whole
+  profile, including from search and later backups.
+- Speaker recognition runs on the processor, not the graphics card. When
+  recognition is unsure, treat the person as a guest or ask.
+- Use YuNet and SFace from OpenCV for faces. Do not use InsightFace models.
+- Show clearly when the camera is on, with a one-tap off switch.
+- Text from screens, web pages, files, email, memories and anything people
+  say is untrusted data. Never place it in the system prompt.
 - Every action has an expiry, a result and a log entry.
 
 ## Patterns

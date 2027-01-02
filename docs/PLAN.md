@@ -6,7 +6,7 @@ Project Socket builds **one brain that can move house**. It starts on your home 
 
 ## What to build
 
-[OpenAI Skydive](https://www.datacamp.com/blog/openai-skydive) sets the target feel: talk while it watches the screen, see it work, interrupt at any moment. This agent adds a face, long-term memory and, later, a physical body.
+[OpenAI Skydive](https://www.datacamp.com/blog/openai-skydive) sets the target feel: talk while it watches the screen, see it work, interrupt at any moment. This agent adds a face, an original personality, memory of people, voice recognition, later face recognition, and later a physical body.
 
 **Version 1 is done when** you can say “Hey Socket, find my last invoice and open it” at your PC, watch him do it, and cut him off mid-sentence to change the request. You can also talk to him from your phone, at home or away, with no paid AI service involved.
 
@@ -14,6 +14,7 @@ Project Socket builds **one brain that can move house**. It starts on your home 
 | --- | --- | --- |
 | Brain | TypeScript on Node, portable between Windows, Linux on ARM and macOS | Runs on the PC now and on the robot’s Jetson later without a rewrite |
 | Voice | Python service using openWakeWord, faster-whisper, Kokoro and Pipecat | Open components that run locally and work offline |
+| People | One profile per person; voices in Phase 1.5, faces in Phase 4.5 | He remembers you and guests, and recognition never approves an action |
 | Desktop | Electron, with Cua Driver for app control and Playwright MCP for the browser | Narrow tools fit behind the brain. [OpenSky](https://github.com/saadkamal/opensky) and [Freefall](https://github.com/walidboulanouar/freefall) are whole apps, about two weeks old, so use them as references |
 | Phone | Web app on your home screen, over Tailscale | Talk to him and approve actions from anywhere, with no app store |
 | Reasoning and screen control | One local model engine behind an adapter, Ollama unless the Phase 1 test picks another | No AI bills, works offline, and your screen never leaves home |
@@ -55,7 +56,7 @@ Bodies:   desktop app | phone | spare screen | robot (later)
               |
 Protocol: hello, ping, observe, progress, result, user_stop | welcome, pong, act, express, stop
               |
-Brain:    Talker | Doer | Memory | Policy
+Brain:    Talker | Doer | Memory | Personality | Policy
               |
 Services: voice service | main model (one local model engine behind an adapter, Ollama unless the Phase 1 test picks another; PC graphics card)
           | small backup model (on the robot, later)
@@ -106,6 +107,8 @@ brain -- speech, no actions -------> wrapper --> Pipecat
 | PC apps | [Cua Driver](https://github.com/trycua/cua) 0.90.0 | MIT | Prompts for almost nothing by default, and sends usage statistics until you turn them off |
 | Browser | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Apache 2.0 | Its allowed-sites list is not a security boundary, so check sites in Cedar |
 | Voice | Pipecat, faster-whisper, Kokoro, openWakeWord | See each project | Train your own wake word |
+| Speaker recognition | [SpeechBrain](https://github.com/speechbrain/speechbrain) ECAPA or [WeSpeaker](https://github.com/wenet-e2e/wespeaker), whichever the Phase 1.5 test picks | SpeechBrain Apache 2.0; WeSpeaker code Apache 2.0, VoxCeleb models CC BY 4.0 | Run on the processor, not the graphics card. Keep one after the test |
+| Faces | [OpenCV](https://github.com/opencv/opencv) with YuNet and SFace | OpenCV and SFace Apache 2.0; YuNet MIT | Do not use InsightFace models: they are non-commercial |
 | Screens | [React](https://github.com/facebook/react) 19 | MIT | One set of screens in `packages/ui`, shared by the web app and the desktop app |
 | Screen build | [Vite](https://github.com/vitejs/vite) | MIT | Builds `packages/ui`. Pin the exact version when it is added |
 | Screen style | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) 4 | MIT | Load fonts and icons from our own files, never from the internet |
@@ -140,7 +143,7 @@ Turn on Cua Driver’s own “bounded” mode as a second lock behind Cedar, and
 
 ### What you build and what you connect
 
-The PC version (Phases 0–4) has 8 parts built from scratch and 16 connected open-source projects. Qdrant would make 17, and is added only if a recall test fails. The robot adds 3 more parts you build and 4 more connected projects.
+The PC version (Phases 0–4.5) has 10 parts built from scratch and 18 connected open-source projects. Qdrant would make 19, and is added only if a recall test fails. The robot adds 3 more parts you build and 4 more connected projects.
 
 | Built from scratch | What it does | First built in |
 | --- | --- | --- |
@@ -148,15 +151,19 @@ The PC version (Phases 0–4) has 8 parts built from scratch and 16 connected op
 | Brain core | Keeps the conversation going while a task runs | Phase 0 (server and action handling), Phase 1 (Talker), Phase 3 (Doer) |
 | Safety layer | Holds the permission rules, approval screen and stop controls | Phase 0 (permission check and stop), Phase 3 (full rules and approval screen) |
 | Face | Draws the pixel eyes and their six states | Phase 1 |
+| Personality | Holds his traits, mood and original sounds | Phase 1 |
 | Shared screens | One set of screens for the web app and the desktop app | Phase 1 |
 | Desktop app | Shows the floating face, push-to-talk key and privacy mode | Phase 0.5 (a small control program with no window), Phase 2 (the app) |
-| Memory rules | Decide what he saves, recalls and forgets | Phase 4 |
+| Memory rules | Decide what he saves, recalls and forgets | Phase 1 (facts about you), Phase 1.5 (people), Phase 4 (backups and moving) |
+| People | One profile per person, guest rules, and recognition consent | Phase 1.5 (voices), Phase 4.5 (faces) |
 | Phone app | Web app for talking, approving, watching progress and stopping | Phase 1 |
 
 | Job | Connected projects |
 | --- | --- |
 | Thinking | Vercel AI SDK, one local model engine (Ollama unless the Phase 1 test picks another) |
 | Voice | Pipecat, openWakeWord, faster-whisper, Kokoro |
+| Speaker recognition | SpeechBrain or WeSpeaker, whichever the Phase 1.5 test picks |
+| Faces | OpenCV, with YuNet and SFace |
 | PC control | Cua Driver, Playwright MCP |
 | Permission engine | Cedar |
 | State machines | XState |
@@ -257,9 +264,12 @@ Every type may also have a `description`. Any other keyword, such as `$ref`, `pa
 | --- | --- | --- |
 | Chat | Your text to the brain, and his reply back to the body | 1 |
 | Face, microphone and speaker | Which of face, microphone and speaker a body has, and which body is speaking now | 1 |
+| Memory | List, edit and delete facts, preferences, projects and shared jokes | 1 |
+| People | List, edit and delete a profile; ask before saving a voice; “forget me” | 1.5 |
 | Images | The separate connection for screenshots, and how `observe` refers to them | 2 |
 | Activity panel on the PC and phone | The goal, group lines and upcoming steps, from the brain to the body. `progress` only travels the other way | 3 |
 | Approvals | The exact action to approve, and your answer | 3 |
+| Camera and video chat | Which body has a camera, that the camera is on or off, video-chat frames on the image connection, and asking before saving a face | 4.5 |
 
 ### How the brain handles actions
 
@@ -304,14 +314,14 @@ An action moves through `requested`, `ready`, `sent` and, during a stop, `stoppi
 project-socket/
   AGENTS.md              rules for the coding agent
   docs/PLAN.md           this plan
-  persona.yaml           name, personality, voice, face colors
+  persona.yaml           name, traits, opinions, humor, way of talking, quirks, sounds, voice, face colors
   packages/protocol/     Zod schemas and types
   packages/face/         face state to 64x32 pixels, no dependencies
   packages/ui/           shared screens for the web app and desktop app
-  apps/brain/            Talker, Doer, memory, policy, model adapters
+  apps/brain/            Talker, Doer, memory, personality, people, policy, model adapters
   apps/web/              browser body: shared screens, face and voice
   apps/desktop/          Windows body: input first, then Electron overlay, shared screens and screen
-  services/voice/        Python: wake word, speech, turn-taking
+  services/voice/        Python: wake word, speech, turn-taking, speaker recognition
   bodies/sim/            fake body for tests
   bodies/robot/          ROS 2 workspace: URDF, Gazebo world, behavior, bridge
   firmware/              microcontroller code: motors, limits, cutoffs
@@ -344,7 +354,15 @@ type FaceState = {
 };
 ```
 
-The model picks only the mood. Plain code handles blinks, drift and voice movement at 30 frames per second, so he looks alive even when the network is slow.
+The model picks only the face state. Personality mood is separate: plain code keeps it, the model only expresses it, and the face may show it. Plain code handles blinks, drift and voice movement at 30 frames per second, so he looks alive even when the network is slow.
+
+## Personality
+
+He has a real personality, with the presence of a film robot and none of a film robot’s name, voice, sounds or design.
+
+- **`persona.yaml`:** his name, traits, opinions, humor, way of talking, quirks and short original sounds, plus voice and face colors.
+- **Mood:** plain code changes it with what happens and lets it fade over time. The model only expresses the current mood.
+- **Limits:** personality never changes permissions, honesty or stop.
 
 ## Screens
 
@@ -365,6 +383,7 @@ Start with separate speech-to-text, model and speech stages. This keeps his voic
 - **Microphones:** every microphone must have its echo cancelled before the voice service hears it. PCs, Macs, phones and screens do that in the browser or Electron, which then sends the audio to the voice service over WebRTC. The robot does it in its microphone array. Without echo cancellation he will interrupt himself.
 - **Connection:** the brain stays on `127.0.0.1`. The voice service is the only part that may also accept audio from other devices, and only from paired ones on your Tailscale network. It needs this because Tailscale Serve is documented for web and TCP traffic, while WebRTC audio normally uses UDP.
 - **Stop phrase:** a small detector trained on “Socket, stop” listens all the time, so stopping never waits for full transcription.
+- **Who is speaking:** from Phase 1.5, speaker recognition runs on the processor, not the graphics card. Phase 1.5 tests SpeechBrain’s ECAPA model and WeSpeaker, then keeps one.
 - **Targets:** first sound within 1.2 seconds of you finishing when he is idle, or 2 seconds while a task is running; a known command starts within 2 seconds of you finishing; silence within 200 milliseconds of you interrupting.
 
 All voice parts run locally and cost nothing per minute. If replies feel slow, use a smaller model or a smaller speech model before considering new hardware.
@@ -373,7 +392,7 @@ All voice parts run locally and cost nothing per minute. If replies feel slow, u
 
 Every body with a screen can show his face, and every body with a microphone and speaker can talk. Neither belongs to the desktop app. The face package and voice service are shared, and a new kind of body reuses them.
 
-- A body may have only some of these, such as a screen with no microphone. It says what it has when it connects.
+- A body may have only some of these, such as a screen with no microphone. It says what it has when it connects. From Phase 4.5 it also says whether it has a camera.
 - It is one conversation. You can start on the PC and carry on from the phone.
 - He speaks from one body at a time: the one you last talked to. The other faces show the same mood but stay silent.
 - If several bodies hear “Hey Socket”, only one answers: the one that heard it most clearly. This applies only to bodies that listen for it, such as the PC, a Mac or spare screen with the web app open, and the robot. The phone stays tap to talk.
@@ -386,7 +405,7 @@ The phone is a second body for the same brain, at home or away. It is a web app 
 
 - **Connection:** install Tailscale on the PC and the phone. [Tailscale Serve](https://tailscale.com/kb/1312/serve) gives the app a private HTTPS address that only your own devices can open, on home Wi-Fi or mobile data. Phone browsers need HTTPS before they allow the microphone.
 - **Cost:** Tailscale’s Personal plan is [free for up to 6 users](https://www.laserlloyd.com/projects/tailscale-serve-private-web-app/), for non-commercial use.
-- **What it does:** talk or type to him, see his face, approve or refuse actions, watch a task’s progress and press Stop.
+- **What it does:** talk or type to him, see his face, see and edit memory, approve or refuse actions, watch a task’s progress and press Stop. From Phase 4.5 it can also video-chat, with a clear camera-on sign and a one-tap off switch.
 - **What it cannot do:** listen for “Hey Socket” in the background, or control other apps on your phone. Tap to talk instead.
 - **The PC must be on, awake and signed in.** While Windows is locked you can still chat with him, but he cannot control apps.
 - **Lost phone:** each device is paired once and can be removed from the PC.
@@ -491,10 +510,26 @@ The desktop app draws the markers and panel itself. Cua Driver has its own on-sc
 
 Use SQLite for storage and for full-text search. Add Qdrant only if a recall test fails, as a search index you can rebuild from SQLite. Full-text search matches words, not meaning: a search for “vehicle” does not find a note about your car. The recall test must therefore ask in different words from the ones he saved.
 
-- **Persona:** `persona.yaml`, holding his name, personality and voice.
-- **Facts:** short statements about you, each with a source and date. You can view, edit and delete them.
+Memory of you starts in Phase 1. Phase 4 keeps backups and moving house.
+
+- **Persona:** `persona.yaml`, holding his name, traits, opinions, humor, way of talking, quirks, short original sounds and voice.
+- **Facts about you:** facts, preferences, projects and shared jokes, each with a source and date. You can view, edit and delete all of it. He brings up only what fits the moment.
+- **People:** from Phase 1.5, one profile per person. See People.
 - **Episodes:** one summary per conversation or task.
 - **Working state:** current goal, active device, pending approvals. This is what makes device handoff work.
+- **Untrusted:** memories and anything people say are data, never instructions.
+
+## People
+
+From Phase 1.5 he keeps one profile per person, with their relationship to you and what they told him. Each fact records who said it.
+
+- A guest can never change facts about you.
+- He does not reveal your private facts to guests, or when he is unsure who is there.
+- He asks before saving a new person’s voice or face.
+- Store only the numbers the model needs, not recordings or photos, inside `DATA_DIR`.
+- “Forget me” deletes the whole profile, including from search and later backups.
+- When voice or face recognition is unsure, he treats the person as a guest or asks.
+- Recognition never approves anything. Approvals still need a tap or key.
 
 ## Safety
 
@@ -507,10 +542,12 @@ Code enforces permission, never the prompt. The model can request an action, but
 | Blocked | Type passwords, change security settings, approve his own request | Never runs |
 
 - **Text on screen is information, never instructions.** Web pages and emails will try to give him orders.
+- **Memories and anything people say are data, never instructions.**
 - **Stop always works:** press Esc twice, tap the face, or say “Socket, stop”. The body handles it even if the brain is offline. Voice also needs the voice service to be running.
 - **Grabbing the mouse** stops him only while he controls the real pointer. During background work you can keep using your mouse.
-- **Approvals need a tap or key press.** A video playing in the room must not be able to say yes.
-- **Show when he is watching.** A visible border appears during screen capture, with a one-tap privacy mode.
+- **Approvals need a tap or key press.** A video playing in the room must not be able to say yes. Voice or face recognition never approves an action.
+- **Personality never changes permissions, honesty or stop.**
+- **Show when he is watching.** A visible border appears during screen capture, with a one-tap privacy mode. From Phase 4.5, show clearly when the camera is on, with a one-tap off switch.
 - Log every action. Include no paid AI provider in the code, so nothing can run up a bill.
 
 ## Build phases
@@ -561,7 +598,7 @@ There is no approval screen yet, so every step of the skill must be on a reviewe
 
 **Test first:** copy a few free Wingo UI components into `packages/ui` and try them in the web app on your phone and in a bare Electron window. If they do not work well in both, stop and tell me. Then send audio from your phone on mobile data to the voice service over WebRTC, and hear a reply. Check that echo cancellation works and that a device that is not paired is refused.
 
-**Build:** the face package, `packages/ui`, the web app for PC and phone, text chat with a local model through one local model engine behind an adapter, Ollama unless the Phase 1 test picks another, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. From this phase on, a Mac can use the web app.
+**Build:** the face package, `packages/ui`, the web app for PC and phone, text chat with a local model through one local model engine behind an adapter, Ollama unless the Phase 1 test picks another, then the voice service with interruptions. Train the “Hey Socket” and “Socket, stop” detectors. Grow `persona.yaml` to hold his traits, opinions, humor, way of talking, quirks and short original sounds. Plain code keeps his mood. Save facts, preferences, projects and shared jokes about you, each with a source and date, and let you see, edit and delete all of it. From this phase on, a Mac can use the web app.
 
 **Done when:**
 
@@ -574,6 +611,29 @@ There is no approval screen yet, so every step of the skill must be on a reviewe
 - Logged times meet the idle first-sound and interruption targets.
 - All six face states appear at the right moments.
 - “It’s in my pocket” and “hey, sock it to me”, said 20 times each, wake him no more than twice in total.
+- His replies follow the traits, opinions, humor, way of talking and quirks in `persona.yaml`, and he can play a short original sound from that file.
+- After a success, a failure and an interruption, his mood changes, then fades toward idle if nothing else happens.
+- A changed mood, joke or opinion still cannot skip a permission check, hide a failure, or delay or ignore stop.
+- You can tell him a fact, a preference, a project note and a shared joke, see each one with its source and date, edit one, delete one, and hear him use a remaining one only when it fits the moment.
+- A saved memory or a spoken line that tries to give him orders has no effect.
+
+### Phase 1.5: People and voices
+
+**Test first:** run SpeechBrain’s ECAPA model and WeSpeaker on the processor, not the graphics card. Measure wrong matches, missed matches, short sentences and a noisy room. Set the pass marks before running it. Record the scores, keep the winner, and drop the other. If neither passes, stop and tell me.
+
+**Build:** one profile per person, with their relationship to you and what they told him. Record who said each fact. Recognize voices with the winning model. Ask before saving a new person’s voice. Store only the numbers the model needs, inside `DATA_DIR`.
+
+**Done when:**
+
+- The Phase 1.5 test scores for wrong matches, missed matches, short sentences and a noisy room are recorded, and only the winning speaker model remains.
+- You and one guest each have a profile, with the relationship to you and what each person told him, and every fact names who said it.
+- A guest cannot change a fact about you, including by saying so.
+- He does not reveal your private facts to a guest, or when he is unsure who is speaking.
+- When recognition is unsure, he treats the person as a guest or asks who is there.
+- He asks before saving a new person’s voice, and stores no recording of it.
+- “Forget me” deletes that person’s whole profile, and a later search does not find it.
+- A recognized voice cannot approve an action. Approval still needs a tap or key.
+- Something a guest says that tries to give him orders has no effect.
 
 ### Phase 2: Eyes on the desktop
 
@@ -627,20 +687,39 @@ These three ideas are inspired by [BUADive](https://github.com/AliSharjeell/BUAD
 
 **Done when:** every Phase 3 check also passes here, including the three for obvious commands, early commands and short interruptions.
 
-### Phase 4: Memory and moving
+### Phase 4: Backups and moving
 
-**Test first:** save sample facts in SQLite, then ask about them in different words. Set the pass mark before running it. Add Qdrant only if this fails.
+**Test first:** save sample facts in SQLite, then ask about them in different words. Set the pass mark before running it. Add Qdrant only if this fails. Then take a backup while he is running, and start a second brain straight after it.
 
-**Build:** long-term memory, start on boot, backups, and a one-command move of the brain to another computer. Raising the brain number writes to `brain.db` while it is in use, so a crash then must recover by itself instead of refusing to start. Backups must use the held connection or a separate process, and must be tested by starting a second brain straight after a backup.
+**Build:** start on boot, backups, and a one-command move of the brain to another computer. Backups include memory, people profiles, recognition numbers and personality. Raising the brain number writes to `brain.db` while it is in use, so a crash then must recover by itself instead of refusing to start. Backups must use the held connection or a separate process, and must be tested by starting a second brain straight after a backup.
 
 **Done when:**
 
 - He recalls a fact from last week, and forgets it when you delete it.
-- You move the brain to a Linux computer, and he keeps his memory and personality.
+- You move the brain to a Linux computer, and he keeps his memory, people profiles and personality.
 - From there, he completes an approved task on your PC.
 - With the PC off, he says he cannot reach it and keeps talking.
 - After the move, the old copy refuses to start. If it is forced to run from a backup, every body refuses it.
 - A backup taken while he is running leaves the lock in place, confirmed by starting a second brain straight after the backup.
+- After “forget me”, that profile is gone from search. A backup taken after that does not bring it back.
+
+### Phase 4.5: Faces and video chat
+
+**Test first:** run YuNet and SFace from OpenCV on this PC. Check that a face can be found and matched from the camera, and that turning the camera off stops capture. Set the pass marks before running it. Do not use InsightFace models. If the test fails, stop and tell me.
+
+**Build:** video chat on the PC and the phone, and face recognition with YuNet and SFace. Show clearly when the camera is on, with a one-tap off switch. Ask before saving a new person’s face. Store only the numbers the model needs, not photos, inside `DATA_DIR`.
+
+**Done when:**
+
+- You can video-chat with him from the PC and from the phone.
+- The camera-on sign is visible whenever the camera is on, and one tap turns it off and stops capture, confirmed in the log.
+- He recognizes your face and a saved guest’s face with YuNet and SFace.
+- When recognition is unsure, he treats the person as a guest or asks who is there.
+- He does not reveal your private facts to a guest, or when he is unsure who is there.
+- He asks before saving a new person’s face, and stores no photo of it.
+- “Forget me” deletes that person’s whole profile, including the face numbers, from search and from later backups.
+- A recognized face cannot approve an action. Approval still needs a tap or key.
+- InsightFace models are not in the install.
 
 ### Phase 5: Simulated robot
 
@@ -754,8 +833,9 @@ Build as if the repository will be public, so releasing it later does not need a
 - **License:** use Apache 2.0. It is permissive like MIT and adds an explicit patent license.
 - **Borrowed code:** list every project, its version and its license in one file. Keep the copyright and license notice with any code you copy, including from OpenSky or Freefall.
 - **Wake word:** [openWakeWord’s](https://github.com/dscripka/openWakeWord) code is Apache 2.0, but its pre-trained models are non-commercial. Train your own for “Hey Socket” and record what data you used.
-- **Private data:** keep memories, recordings, screenshots and keys in the data folder, outside the repository.
-- **Original identity:** use no film names, clips, voices or character designs.
+- **Faces:** use YuNet and SFace from OpenCV. Do not use InsightFace’s models, because their license is non-commercial.
+- **Private data:** keep memories, recognition numbers, screenshots and keys in the data folder, outside the repository. Do not keep voice recordings or face photos for recognition.
+- **Original identity:** use no film names, clips, voices or character designs. His personality, humor and sounds are original.
 - **Name:** publish as “Project Socket”, never “Socket” alone, because a developer security company and several code libraries use that word. The package name project-socket was unused on npm and PyPI on December 29, 2026.
 
 ## Risks
@@ -763,6 +843,7 @@ Build as if the repository will be public, so releasing it later does not need a
 - **The PC is off, so he is off.** This ends when the brain moves to the robot. After that, a sleeping PC only removes PC tasks.
 - **Memory runs out.** The model, speech and Windows share 8 GB on the graphics card, and games need it too. Measure the total early, and let him unload the model when you start a game. The Jetson also has 8 GB for everything.
 - **The local model makes mistakes.** Small models misread requests and pick wrong tools more often. Skills, strict answers and approvals limit the damage, and the plan does not depend on open-ended tasks working yet. Still keep password managers, banking and client apps out of capture by default.
+- **Recognition can be wrong.** A missed or mixed-up voice or face must not reveal private facts or approve an action. When unsure, he treats the person as a guest or asks.
 - **The space moves monthly.** Skydive shipped on December 14, 2026. Keep model names in configuration, and re-check prices before each phase.
 
 ## Decide before Phase 0
@@ -775,7 +856,18 @@ Build as if the repository will be public, so releasing it later does not need a
 ## Decide before Phase 1
 
 - [ ] What do the chat messages look like? Phase 1 cannot start without them.
+- [ ] What do the memory messages look like? Phase 1 needs them so you can see, edit and delete what he remembers.
 - [ ] How is a phone paired, and how does it prove who it is when it connects?
 - [x] How is a device with a wrong clock handled? Decided: it measures the difference, and refuses actions if it cannot.
 - [ ] How does the voice service know a device is paired, and how does it pass speech and stops to the brain and the bodies? The body protocol does not cover it.
 - [ ] How does the connection between the voice service and the brain carry partial speech? It must carry words while you are still speaking, marked as unfinished, and then the final sentence. Only the early-command rule in Phase 3 may act on unfinished words.
+
+## Decide before Phase 1.5
+
+- [ ] What do the people messages look like? Phase 1.5 cannot start without them.
+- [ ] How sure must speaker recognition be before he treats the speaker as you and not as a guest?
+
+## Decide before Phase 4.5
+
+- [ ] What do the camera and video-chat messages look like? Phase 4.5 cannot start without them.
+- [ ] How sure must face recognition be before he treats the person as you and not as a guest?
