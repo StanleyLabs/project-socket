@@ -85,7 +85,7 @@ todos:
     status: completed
   - id: t28-demo
     content: "Task 28: pnpm demo"
-    status: pending
+    status: completed
   - id: t29-third-party
     content: "Task 29: Third-party list"
     status: pending
@@ -439,7 +439,7 @@ These checks passed on Windows x64, Linux ARM64 and macOS in CI run 52878474798.
 - **Test:** as above, including killing the sim mid-action and restarting it, and two sims where only one is overdue.
 - **Depends on:** 26
 
-### 28. Demo
+### 28. Demo (done)
 - **Goal:** `pnpm demo` starts the brain and the sim, then shows a success, a refusal, an expiry, a stop and an overdue result as a readable timeline. No new dependency.
 - **Files:** `scripts/demo.ts`, `package.json`
 - **Test:** the command exits cleanly, and running it is part of CI's `pnpm test`.

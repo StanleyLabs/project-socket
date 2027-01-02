@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:full": "node scripts/test-full.mjs",
     "brain": "node apps/brain/src/main.ts",
-    "sim": "node bodies/sim/src/main.ts"
+    "sim": "node bodies/sim/src/main.ts",
+    "demo": "node scripts/demo.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
