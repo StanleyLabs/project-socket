@@ -1,12 +1,67 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readConfig } from '../src/config.ts';
 
 const dir = path.resolve('some-data');
+const temps: string[] = [];
+
+afterEach(() => {
+  for (const folder of temps) rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  temps.length = 0;
+});
+
+function personaFile(contents: string): string {
+  const folder = mkdtempSync(path.join(tmpdir(), 'persona-'));
+  temps.push(folder);
+  const file = path.join(folder, 'persona.yaml');
+  writeFileSync(file, contents);
+  return file;
+}
 
 describe('readConfig', () => {
   it('reads DATA_DIR and PORT', () => {
-    expect(readConfig({ DATA_DIR: dir, PORT: '8123', HOME: 'ignored' })).toEqual({ dataDir: dir, port: 8123 });
+    expect(readConfig({ DATA_DIR: dir, PORT: '8123', HOME: 'ignored' })).toEqual({
+      dataDir: dir,
+      port: 8123,
+      name: 'Socket',
+      model: 'qwen3.5:4b',
+      ollamaUrl: 'http://127.0.0.1:11434',
+    });
+  });
+
+  it('loads MODEL and OLLAMA_URL defaults when they are unset', () => {
+    const config = readConfig({ DATA_DIR: dir, PORT: '8123' });
+    expect(config.model).toBe('qwen3.5:4b');
+    expect(config.ollamaUrl).toBe('http://127.0.0.1:11434');
+    expect(config.name).toBe('Socket');
+  });
+
+  it('reads the agent name from persona.yaml', () => {
+    const file = personaFile('name: Helper\n');
+    expect(readConfig({ DATA_DIR: dir, PORT: '8123' }, file).name).toBe('Helper');
+  });
+
+  it('refuses a missing persona.yaml', () => {
+    const missing = path.join(tmpdir(), 'no-such-persona.yaml');
+    expect(() => readConfig({ DATA_DIR: dir, PORT: '8123' }, missing)).toThrow(/persona\.yaml/);
+  });
+
+  it.each(['gpt-4o', 'claude-3-5-sonnet', 'openai/gpt-4o', 'https://api.openai.com/v1'])(
+    'refuses the cloud model name %j',
+    (model) => {
+      expect(() => readConfig({ DATA_DIR: dir, PORT: '8123', MODEL: model })).toThrow(/MODEL/);
+    },
+  );
+
+  it.each([
+    'http://localhost:11434',
+    'http://192.168.0.2:11434',
+    'https://127.0.0.1:11434',
+    'http://ollama.example:11434',
+  ])('refuses the non-local Ollama address %j', (url) => {
+    expect(() => readConfig({ DATA_DIR: dir, PORT: '8123', OLLAMA_URL: url })).toThrow(/OLLAMA_URL/);
   });
 
   it.each([undefined, '', '   '])('refuses a missing DATA_DIR (%j)', (value) => {

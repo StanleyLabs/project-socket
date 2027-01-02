@@ -1,10 +1,20 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+
+export const DEFAULT_MODEL = 'qwen3.5:4b';
+export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+
+const defaultPersonaPath = fileURLToPath(new URL('../../../persona.yaml', import.meta.url));
 
 export type Config = {
   dataDir: string;
   /** 0 means any free port. */
   port: number;
+  name: string;
+  model: string;
+  ollamaUrl: string;
 };
 
 /** True for paths written like \\server\share. The same rule applies on every system. */
@@ -51,7 +61,76 @@ export function checkDataDir(value: string): string {
   return parse(dataDirSchema, value);
 }
 
-export function readConfig(env: Record<string, string | undefined> = process.env): Config {
+function unquote(value: string): string {
+  if (
+    (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+    (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+/** Reads the agent name from persona.yaml. Other fields are ignored for now. */
+export function readPersonaName(personaPath: string = defaultPersonaPath): string {
+  let text: string;
+  try {
+    text = readFileSync(personaPath, 'utf8');
+  } catch {
+    throw new Error(`persona.yaml is missing. Put it at ${personaPath}.`);
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    const match = /^name:\s*(.+)$/.exec(line);
+    if (!match) continue;
+    const name = unquote(match[1]!.trim());
+    if (name === '') throw new Error('persona.yaml has an empty name.');
+    return name;
+  }
+  throw new Error('persona.yaml has no name.');
+}
+
+const cloudModel = /^(gpt-|o[0-9]|claude|gemini|openai|anthropic)/i;
+
+function readModel(value: string | undefined): string {
+  const model = value === undefined || value.trim() === '' ? DEFAULT_MODEL : value.trim();
+  if (model.includes('://') || model.includes('/') || cloudModel.test(model)) {
+    throw new Error(`MODEL "${model}" is a cloud model. Use a local Ollama model name.`);
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(model)) {
+    throw new Error(`MODEL "${model}" is not a local Ollama model name.`);
+  }
+  return model;
+}
+
+function readOllamaUrl(value: string | undefined): string {
+  const raw = value === undefined || value.trim() === '' ? DEFAULT_OLLAMA_URL : value.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('OLLAMA_URL must be an http://127.0.0.1 address.');
+  }
+  if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || parsed.username !== '' || parsed.password !== '') {
+    throw new Error('OLLAMA_URL must be an http://127.0.0.1 address.');
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') {
+    throw new Error('OLLAMA_URL must be an http://127.0.0.1 address.');
+  }
+  return raw.replace(/\/$/, '');
+}
+
+export function readConfig(
+  env: Record<string, string | undefined> = process.env,
+  personaPath: string = defaultPersonaPath,
+): Config {
   const { DATA_DIR, PORT } = parse(configSchema, { DATA_DIR: env['DATA_DIR'], PORT: env['PORT'] });
-  return { dataDir: DATA_DIR, port: PORT };
+  return {
+    dataDir: DATA_DIR,
+    port: PORT,
+    name: readPersonaName(personaPath),
+    model: readModel(env['MODEL']),
+    ollamaUrl: readOllamaUrl(env['OLLAMA_URL']),
+  };
 }

@@ -1,4 +1,5 @@
-// Starts the brain from DATA_DIR and PORT. Prints facts only: never action arguments.
+// Starts the brain from DATA_DIR, PORT, persona.yaml, MODEL and OLLAMA_URL.
+// Prints facts only: never action arguments.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startBrain, type Brain } from './brain.ts';
