@@ -543,7 +543,7 @@ Each phase also starts with its “test first” line: a small, throwaway test o
 
 ### Phase 0.5: One real command
 
-**Test first:** Cua Driver runs one fixed skill in bounded mode, started by the small Windows body instead of the speed test. Then stop it at random moments in 50 runs, both between steps and in the middle of a group. Every stop must take less than half a second, with no input afterward. If it is slower, send smaller groups of steps.
+**Test first:** On 1 January 2027 this PC ran one fixed Notepad skill through the real brain, a small Windows body, and Cua Driver 0.90.0 in bounded mode with telemetry off. Three complete runs succeeded, then 50 seeded stops: 40 `brain.stop()`, 5 local stops and 5 brain force-quits, half between groups and half mid-group. A stop ends the driver process, because a call already running cannot be cancelled reliably. Every counted stop took less than half a second: `brain.stop()` slowest 26 ms, local slowest 24 ms, force-quit slowest 8 ms. 0 ms means the reader, which checks about every 50 ms, saw no later change. Three mid-group runs where the body ignored the stop were all marked failed. The first 25 mid-group stops all came within 15 ms after a line, while lines usually arrived 103 ms apart, so 25 more used a random delay across that gap; the slowest last change was 20 ms, and the driver was gone in at most 11 ms. Force-quitting the body 10 times mid-group left no later typing and no driver process. The 500 ms limit stands.
 
 **Build:** one typed command that runs one written skill, going through the local model, Cedar and Cua Driver. It uses test files only. Use Qwen3.5 4B for now, because it passed the speed test; Phase 1 picks the final model. The scheduler starts here, with the first model call.
 
