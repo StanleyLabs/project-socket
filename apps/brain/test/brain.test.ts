@@ -414,7 +414,18 @@ describe('startBrain', () => {
 
   it('exposes only the public brain surface', async () => {
     const brain = await start();
-    expect(publicKeys(brain)).toEqual(['brainNumber', 'close', 'endRun', 'port', 'request', 'startRun', 'stop', 'subscribe']);
+    expect(publicKeys(brain)).toEqual([
+      'brainNumber',
+      'close',
+      'endRun',
+      'facts',
+      'makeNote',
+      'port',
+      'request',
+      'startRun',
+      'stop',
+      'subscribe',
+    ]);
     expect(brain).not.toHaveProperty('server');
     expect(brain).not.toHaveProperty('log');
     expect(brain).not.toHaveProperty('dispatcher');

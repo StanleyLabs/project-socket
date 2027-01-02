@@ -226,11 +226,8 @@ function noteHarness(options?: { facts?: LiveFacts; delayMs?: number; tab?: bool
     timers,
     reader,
     createDriver: () => driver,
-    lookupApp: async () => APP,
-    openNote: async () =>
-      options?.tab
-        ? { tab: true }
-        : { pid: 11, windowId: 22 },
+    lookupApp: () => Promise.resolve(APP),
+    openNote: () => Promise.resolve(options?.tab ? { tab: true } : { pid: 11, windowId: 22 }),
     onResult(result) {
       results.push(result);
     },
@@ -312,11 +309,17 @@ describe('desktop recheck', () => {
     h.executor.handleAct({
       actionId: 'save-1',
       capability: 'desktop.save_note',
-      args: (() => {
-        const args = approved({ effect: 'save', windowTitle: '*groceries.txt - Notepad' });
-        delete args.text;
-        return args;
-      })(),
+      args: {
+        name: 'groceries',
+        effect: 'save',
+        window: '22',
+        windowClass: 'Notepad',
+        windowTitle: '*groceries.txt - Notepad',
+        controlType: 'ControlType.Document',
+        controlName: 'Text editor',
+        controlClass: 'RichEditD2DPT',
+        ...APP,
+      },
       expiresAt: h.clock.now() + 10_000,
     });
     await expect.poll(() => h.results.some((item) => item.actionId === 'save-1' && item.ok)).toBe(true);

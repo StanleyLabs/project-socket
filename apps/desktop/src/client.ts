@@ -23,23 +23,23 @@ export type DesktopClientOptions = Omit<BodyClientOptions, 'kind' | 'capabilitie
 
 export type DesktopClient = BodyClient;
 
-async function defaultLookupApp(): Promise<AppFacts> {
-  return {
+function defaultLookupApp(): Promise<AppFacts> {
+  return Promise.resolve({
     program: 'Notepad.exe',
     packageFamily: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe',
     publisher: 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
-  };
+  });
 }
 
-async function defaultOpenNote(file: string): Promise<OpenedNote> {
+function defaultOpenNote(file: string): Promise<OpenedNote> {
   spawn('notepad.exe', [file], { detached: true, stdio: 'ignore' }).unref();
-  return { pid: 0, windowId: 0 };
+  return Promise.resolve({ pid: 0, windowId: 0 });
 }
 
 export function startDesktopClient(options: DesktopClientOptions): DesktopClient {
-  let client: DesktopClient | undefined;
+  const holder: { client?: DesktopClient } = {};
   const reader = options.reader ?? createReader();
-  client = startBodyClient({
+  holder.client = startBodyClient({
     url: options.url,
     bodyId: options.bodyId ?? 'desktop',
     stateDir: options.stateDir,
@@ -65,10 +65,10 @@ export function startDesktopClient(options: DesktopClientOptions): DesktopClient
           endProcess() {},
         },
         onObserve(sensor, data) {
-          client?.observe(sensor, data);
+          holder.client?.observe(sensor, data);
         },
       });
     },
   });
-  return client;
+  return holder.client;
 }

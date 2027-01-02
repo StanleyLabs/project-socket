@@ -10,7 +10,7 @@ const eslintConfig = fileURLToPath(new URL('../../../eslint.config.js', import.m
 describe('driver adapter', () => {
   it('refuses to start without a window', async () => {
     const driver = createFakeDriver();
-    await expect(driver.start(undefined as never)).rejects.toThrow(/window/i);
+    await expect(driver.start()).rejects.toThrow(/window/i);
     await expect(startCuaDriver({ executable: 'missing-cua-driver.exe' })).rejects.toThrow(/window/i);
   });
 

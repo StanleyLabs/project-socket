@@ -10,7 +10,7 @@ function writeLine(line: string): void {
   process.stdout.write(`${line}\n`);
 }
 
-async function main(): Promise<void> {
+function main(): void {
   const state: { client?: DesktopClient } = {};
   let stopRequested = false;
   const closeCleanly = () => {
@@ -45,8 +45,10 @@ const startedAsProgram =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (startedAsProgram) {
-  void main().catch((error: unknown) => {
+  try {
+    main();
+  } catch (error: unknown) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
-  });
+  }
 }

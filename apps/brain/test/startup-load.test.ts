@@ -11,9 +11,10 @@ describe('startup model load', () => {
       write: (line) => {
         lines.push(line);
       },
-      load: async () => {
+      load() {
         attempts += 1;
-        if (attempts < 3) throw new Error('Ollama is not running.');
+        if (attempts < 3) return Promise.reject(new Error('Ollama is not running.'));
+        return Promise.resolve();
       },
     });
     expect(attempts).toBe(3);
@@ -30,9 +31,10 @@ describe('startup model load', () => {
       write: (line) => {
         lines.push(line);
       },
-      load: async () => {
+      load() {
         attempts += 1;
-        if (attempts < 2) throw new Error('The model qwen3.5:4b is missing.');
+        if (attempts < 2) return Promise.reject(new Error('The model qwen3.5:4b is missing.'));
+        return Promise.resolve();
       },
     });
     expect(attempts).toBe(2);

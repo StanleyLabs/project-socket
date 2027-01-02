@@ -32,7 +32,10 @@ function assertLocalOllamaUrl(url: string): URL {
 function errorText(error: unknown, seen = new Set<unknown>()): string {
   if (error === null || error === undefined) return '';
   if (typeof error === 'string') return error;
-  if (typeof error !== 'object') return String(error);
+  if (typeof error === 'number' || typeof error === 'boolean' || typeof error === 'bigint') return String(error);
+  if (typeof error === 'symbol') return error.toString();
+  if (typeof error === 'function') return 'function';
+  if (typeof error !== 'object') return '';
   if (seen.has(error)) return '';
   seen.add(error);
   const record = error as Record<string, unknown>;

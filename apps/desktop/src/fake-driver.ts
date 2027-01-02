@@ -23,13 +23,14 @@ export function createFakeDriver(): Driver {
   const lines: string[] = [];
 
   return {
-    async start(window) {
+    start(window) {
       if (!window || !Number.isInteger(window.pid) || !Number.isInteger(window.windowId)) {
-        throw new Error('Starting the driver without a window is an error.');
+        return Promise.reject(new Error('Starting the driver without a window is an error.'));
       }
       allowed = window;
       running = true;
       startedAt = Date.now();
+      return Promise.resolve();
     },
     stop() {
       running = false;
@@ -40,13 +41,15 @@ export function createFakeDriver(): Driver {
     typed() {
       return [...lines];
     },
-    async typeText(text) {
-      if (!running || !allowed) throw new Error('The driver is not running.');
+    typeText(text) {
+      if (!running || !allowed) return Promise.reject(new Error('The driver is not running.'));
       lines.push(text);
+      return Promise.resolve();
     },
-    async pressKey(key) {
-      if (!running || !allowed) throw new Error('The driver is not running.');
+    pressKey(key) {
+      if (!running || !allowed) return Promise.reject(new Error('The driver is not running.'));
       lines.push(`key:${key}`);
+      return Promise.resolve();
     },
     pid() {
       return running ? 1 : undefined;

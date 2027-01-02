@@ -229,8 +229,8 @@ function startClient(options: { url: string; stateDir?: string; noteDir?: string
     noteDir,
     reader,
     createDriver: () => driver,
-    lookupApp: async () => APP,
-    openNote: async () => ({ pid: 11, windowId: 22 }),
+    lookupApp: () => Promise.resolve(APP),
+    openNote: () => Promise.resolve({ pid: 11, windowId: 22 }),
   });
   clients.push(client);
   return { client, driver };
@@ -267,8 +267,8 @@ describe('desktop client', () => {
       },
       reader: createFakeReader({ facts: LIVE }),
       createDriver: () => createFakeDriver(),
-      lookupApp: async () => APP,
-      openNote: async () => ({ pid: 11, windowId: 22 }),
+      lookupApp: () => Promise.resolve(APP),
+      openNote: () => Promise.resolve({ pid: 11, windowId: 22 }),
     });
     clients.push(client);
     await waitFor(() => printed.some((line) => /lower|brain number/i.test(line)), 'lower number');
@@ -278,7 +278,9 @@ describe('desktop client', () => {
     const brain = await startBrain({ dataDir: tempDir('brain-'), port: 0 });
     brains.push(brain);
     const connected: string[] = [];
-    brain.subscribe('bodyConnected', (event) => connected.push(event.bodyId));
+    brain.subscribe('bodyConnected', (event) => {
+      connected.push(event.bodyId);
+    });
     const driver = createFakeDriver();
     const client = startDesktopClient({
       url: `ws://127.0.0.1:${brain.port}`,
@@ -287,7 +289,7 @@ describe('desktop client', () => {
       reader: createFakeReader({ facts: LIVE }),
       createDriver: () => driver,
       lookupApp: () => new Promise(() => {}),
-      openNote: async () => ({ pid: 11, windowId: 22 }),
+      openNote: () => Promise.resolve({ pid: 11, windowId: 22 }),
     });
     clients.push(client);
     await waitFor(() => connected.includes('desktop'), 'desktop connected');
@@ -324,7 +326,9 @@ describe('desktop client', () => {
     const brain = await startBrain({ dataDir: tempDir('brain-'), port: 0 });
     brains.push(brain);
     const connected: string[] = [];
-    brain.subscribe('bodyConnected', (event) => connected.push(event.bodyId));
+    brain.subscribe('bodyConnected', (event) => {
+      connected.push(event.bodyId);
+    });
     startClient({ url: `ws://127.0.0.1:${brain.port}` });
     await waitFor(() => connected.includes('desktop'), 'desktop connected');
     await expect(brain.makeNote('groceries', 'milk and eggs')).resolves.toMatchObject({ ok: true });
