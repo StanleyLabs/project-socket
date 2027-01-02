@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
-    "brain": "node apps/brain/src/main.ts"
+    "brain": "node apps/brain/src/main.ts",
+    "sim": "node bodies/sim/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
